@@ -47,6 +47,11 @@ inline PersistenceOutcome ResolvePersistenceOutcome(bool commitAcknowledged, boo
     return completedMarkerRead ? PersistenceOutcome::Completed : PersistenceOutcome::CompletedDiagnosticWarning;
 }
 
+inline bool ShouldRefreshManagedBotStrategies(PersistenceOutcome outcome, bool hasAi, bool selfBot, bool randomBot)
+{
+    return outcome != PersistenceOutcome::Failed && hasAi && !selfBot && !randomBot;
+}
+
 inline bool NativeRuneforgeAvailable(uint8_t level, uint32_t enchantment)
 {
     // Native trainer_spell acquisition levels: 53344 -> 3368 at70,

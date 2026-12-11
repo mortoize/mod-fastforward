@@ -160,6 +160,17 @@ use a new character for lower-level tests. A reservation matches the exact
 account and class, in job order, on first login only, and expires after the
 configured interval.
 
+`AllowBots=1` permits managed alt bots; autonomous random bots remain excluded
+because their factory owns progression. After a successful character commit,
+an attached managed bot AI uses Playerbots' native `ResetStrategies()` path to
+rebuild all four engines for its new talent spec. The configured strategy
+defaults and current instance strategy are reapplied. As with the stock
+Playerbots talent-switch/apply command, manual combat/non-combat/dead/reaction
+strategy additions and removals are reset; reapply those customizations after
+preparation. Master/group ownership and the AI object context are retained, and
+no PlayerbotFactory randomization runs. Human characters, SelfBots and failed
+or rolled-back operations do not receive this AI reset.
+
 Every queued job stores a versioned immutable blueprint with its exact talent
 and gear plan, cap, source-family policy and utility choices. Reload affects new
 requests. A reservation freezes talents/policy first and resolves race-dependent

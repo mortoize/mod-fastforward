@@ -61,6 +61,17 @@ TEST(FFPreparationPolicy, NumericPrefixRequestKeyCannotSelectAnotherJobId)
     EXPECT_EQ(JobIdForLookup(""),0);
 }
 
+TEST(FFPreparationPolicy, ManagedBotStrategiesRefreshOnlyAfterCommitAcknowledgement)
+{
+    EXPECT_TRUE(ShouldRefreshManagedBotStrategies(PersistenceOutcome::Completed,true,false,false));
+    EXPECT_TRUE(ShouldRefreshManagedBotStrategies(PersistenceOutcome::CompletedDiagnosticWarning,true,false,false));
+    EXPECT_FALSE(ShouldRefreshManagedBotStrategies(PersistenceOutcome::Failed,true,false,false));
+    EXPECT_FALSE(ShouldRefreshManagedBotStrategies(PersistenceOutcome::Completed,false,false,false));
+    EXPECT_FALSE(ShouldRefreshManagedBotStrategies(PersistenceOutcome::Completed,true,true,false));
+    EXPECT_FALSE(ShouldRefreshManagedBotStrategies(PersistenceOutcome::Completed,true,false,true));
+    EXPECT_FALSE(ShouldRefreshManagedBotStrategies(PersistenceOutcome::Failed,false,true,true));
+}
+
 namespace
 {
 bool ParsePaladin(std::string const& args, Request& result, std::string& error)

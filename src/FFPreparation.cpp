@@ -24,6 +24,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotMgr.h"
 #include "QuestDef.h"
@@ -1953,6 +1954,12 @@ void Prepare(Job& job, Player* player)
         job.State = "completed";
         job.Error.clear();
         sCharacterCache->RefreshCacheEntry(player->GetGUID().GetCounter());
+        auto* botAi = sPlayerbotsMgr.GetPlayerbotAI(player);
+        if (ShouldRefreshManagedBotStrategies(persistenceOutcome,botAi != nullptr,
+            botAi && IsSelfBot(player),botAi && sRandomPlayerbotMgr.IsRandomBot(player)))
+            // Same API as Playerbots' native talent switch/apply command. This
+            // is intentionally after the character transaction's commit ACK.
+            botAi->ResetStrategies();
         ChatHandler(player->GetSession()).SendSysMessage("FastForward preparation completed and saved. Original equipment is in your mailbox.");
         if (player->getClass() == CLASS_SHAMAN)
             ChatHandler(player->GetSession()).SendSysMessage("Retrieve any existing totem tools stored in your bank before combat. Full-bag class supplies were mailed; unique totems are not duplicated.");

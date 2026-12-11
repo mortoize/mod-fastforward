@@ -54,7 +54,7 @@ and relog tests; it is not merely a simulated boolean failure.
 
 ## Automated and source checks
 
-All 34 FastForward policy tests passed through the existing GoogleTest setup.
+All 35 FastForward policy tests passed through the existing GoogleTest setup.
 The suite covers strict requests and retry identity, class/spec selection,
 complete frozen-blueprint fields, commit acknowledgement precedence, scoped
 automatic-reward suppression, map allow/deny rules, native talent prerequisites,
@@ -88,6 +88,11 @@ The matrix validates the tested legal class/race combinations, not every
 possible race or pre-existing character state. The runtime scenarios above are
 the cases actually observed; the source contract must not be presented as
 additional unexecuted runtime tests.
+
+A later managed-bot check exposed a stale combat strategy after a saved spec
+change. The post-commit native strategy refresh has a passing policy regression;
+its rebuilt-server Paladin combat-strategy recheck is pending. Human preparation
+and the persistence results above are unaffected.
 
 Native protocol and persistence checks do not replace a manual 3.3.5a HD-client
 visual and combat playthrough. That client check remains with the server owner.
