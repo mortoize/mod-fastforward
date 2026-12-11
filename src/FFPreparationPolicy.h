@@ -9,6 +9,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace FFPreparation
@@ -16,6 +17,25 @@ namespace FFPreparation
 enum class Gear : uint8_t { Normal, Heroic, PreRaid };
 enum class Role : uint8_t { Damage, Tank, Heal };
 enum Source : uint8_t { Normal = 1, Heroic = 2, Quest = 4, Craft = 8, Vendor = 16, AuxiliaryRelic = 32 };
+
+class MutationGuard
+{
+public:
+    MutationGuard(std::unordered_set<uint32_t>& registry, uint32_t guid)
+        : Registry(registry), Guid(guid), Inserted(Registry.insert(Guid).second) { }
+    ~MutationGuard() { if (Inserted) Registry.erase(Guid); }
+    MutationGuard(MutationGuard const&) = delete;
+    MutationGuard& operator=(MutationGuard const&) = delete;
+private:
+    std::unordered_set<uint32_t>& Registry;
+    uint32_t Guid;
+    bool Inserted;
+};
+
+inline bool AllowsAutomaticRewards(std::unordered_set<uint32_t> const& registry, uint32_t guid)
+{
+    return !registry.contains(guid);
+}
 
 enum class PersistenceOutcome : uint8_t { Failed, Completed, CompletedDiagnosticWarning };
 inline PersistenceOutcome ResolvePersistenceOutcome(bool commitAcknowledged, bool completedMarkerRead)

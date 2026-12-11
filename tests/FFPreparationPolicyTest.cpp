@@ -5,13 +5,36 @@ using namespace FFPreparation;
 
 TEST(FFPreparationPolicy, SuccessfulCommitSurvivesDiagnosticReadFailure)
 {
-    EXPECT_EQ(ResolvePersistenceOutcome(true,false),PersistenceOutcome::CompletedDiagnosticWarning);
-    EXPECT_EQ(ResolvePersistenceOutcome(true,true),PersistenceOutcome::Completed);
+    std::unordered_set<uint32_t> mutating;
+    EXPECT_TRUE(AllowsAutomaticRewards(mutating,42));
+    {
+        MutationGuard guard(mutating,42);
+        EXPECT_FALSE(AllowsAutomaticRewards(mutating,42));
+        EXPECT_TRUE(AllowsAutomaticRewards(mutating,43));
+        {
+            MutationGuard nested(mutating,42);
+            EXPECT_FALSE(AllowsAutomaticRewards(mutating,42));
+        }
+        EXPECT_FALSE(AllowsAutomaticRewards(mutating,42));
+        EXPECT_EQ(ResolvePersistenceOutcome(true,false),PersistenceOutcome::CompletedDiagnosticWarning);
+        EXPECT_EQ(ResolvePersistenceOutcome(true,true),PersistenceOutcome::Completed);
+    }
+    EXPECT_TRUE(AllowsAutomaticRewards(mutating,42));
+    EXPECT_TRUE(mutating.empty());
 }
 
 TEST(FFPreparationPolicy, StaleCompletionReadCannotOverrideFailedCommit)
 {
-    EXPECT_EQ(ResolvePersistenceOutcome(false,true),PersistenceOutcome::Failed);
+    std::unordered_set<uint32_t> mutating{43};
+    auto rollback = [&mutating]()
+    {
+        MutationGuard guard(mutating,42);
+        EXPECT_FALSE(AllowsAutomaticRewards(mutating,42));
+        return ResolvePersistenceOutcome(false,true);
+    };
+    EXPECT_EQ(rollback(),PersistenceOutcome::Failed);
+    EXPECT_TRUE(AllowsAutomaticRewards(mutating,42));
+    EXPECT_FALSE(AllowsAutomaticRewards(mutating,43));
     EXPECT_EQ(ResolvePersistenceOutcome(false,false),PersistenceOutcome::Failed);
 }
 

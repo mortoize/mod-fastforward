@@ -164,6 +164,13 @@ would incorrectly trigger an autosave. The completion SQL contains only typed
 `uint64` plan hash and `uint32` job ID, with no caller strings. All job strings
 use prepared statements in a module-owned `ModuleDatabasePool`.
 
+Administrative preparation suppresses new achievement completions while it
+mutates the character. This prevents a class/mount spell or skill update from
+claiming a realm-first or sending an achievement reward in a separate transaction
+before the preparation is saved. Existing achievements are preserved. The scope
+ends on both success and rollback; ordinary play and other characters retain
+normal achievement and level-reward behavior.
+
 `ff_preparation_items` journals each preserved, generated and supplied item GUID
 with the responsible job in that same transaction. This separates old originals
 from gear supplied by an earlier preparation. Completed JSON status includes the

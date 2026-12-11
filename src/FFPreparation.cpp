@@ -135,14 +135,6 @@ struct Job
 std::map<uint32,Job> Active;
 std::unordered_set<uint32> Mutating;
 
-class MutationGuard
-{
-public:
-    explicit MutationGuard(uint32 guid) : Guid(guid) { Mutating.insert(Guid); }
-    ~MutationGuard() { Mutating.erase(Guid); }
-private:
-    uint32 Guid;
-};
 // Item sources, independently recorded for each expansion. Item level alone is
 // never accepted as proof that an item belongs to a content profile.
 std::unordered_map<uint32,std::array<uint8,3>> Sources;
@@ -1696,7 +1688,7 @@ void Prepare(Job& job, Player* player)
         State(job,"failed","Could not verify the durable apply lock and frozen blueprint. No character changes made.");
         return;
     }
-    MutationGuard mutation(player->GetGUID().GetCounter());
+    MutationGuard mutation(Mutating,player->GetGUID().GetCounter());
     auto transaction = CharacterDatabase.BeginTransaction();
     std::vector<std::unique_ptr<MailDelivery>> deliveries;
     auto original = std::make_unique<MailDraft>("FastForward: original equipment", "Your original equipment is preserved here. FastForward does not destroy your items.");
@@ -2164,7 +2156,14 @@ public:
     PreparationPlayer() : PlayerScript("FastForwardPreparationPlayer") { }
     bool OnPlayerCanGiveMailRewardAtGiveLevel(Player* player, uint8 /*level*/) override
     {
-        return !Mutating.contains(player->GetGUID().GetCounter());
+        return AllowsAutomaticRewards(Mutating,player->GetGUID().GetCounter());
+    }
+    bool OnPlayerBeforeAchievementComplete(Player* player, AchievementEntry const* /*achievement*/) override
+    {
+        // Core achievement completion may claim a realm-first and send reward
+        // mail in its own transaction. Administrative preparation must never
+        // perform those side effects before its character transaction commits.
+        return AllowsAutomaticRewards(Mutating,player->GetGUID().GetCounter());
     }
     void OnPlayerFirstLogin(Player* player) override
     {
