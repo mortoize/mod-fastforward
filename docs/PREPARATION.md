@@ -61,6 +61,10 @@ can fill a relic slot from proven class-appropriate quest/PvE-emblem sources,
 including an earlier expansion, under the same level and item-level ceiling.
 These are marked with source bit 32 in the report; the ordinary armor/weapon
 pool is not broadened. Holy/Protection librams and cat/bear idols are distinct.
+The versioned summoned-boss anchor for Mor Grayhoof proves Idol of Rejuvenation
+22398 from LBRS229's native script binding and actual boss loot. Its absent
+database spawn row does not exclude that legitimate level-60 Restoration relic;
+the anchor contributes only this item to the existing normal-dungeon source.
 
 Candidate items must satisfy race/class, level, armor type, weapon proficiency,
 spec/role scoring, uniqueness and profile ceilings. Reputation/profession-gated,
@@ -97,7 +101,10 @@ immutable version-2 blueprint, including every gem item, enchantment ID, source
 rank ceiling and meta/socket-bonus decision. Version-1 jobs remain readable.
 
 Enchant recipes are verified from actual trainer requirements and recipe/formula
-item learning data, including crafted armor kits/scopes. The DBC
+item learning data, including crafted armor kits/scopes. The source
+catalog recognizes both native CREATE_ITEM and explicit-output CREATE_ITEM_2
+recipes, including Wrath's uncommon gem cuts. Random crafting loot without an
+explicit item is not treated as source proof. The DBC
 SkillLineAbility.MinSkillLineRank is deliberately not treated as a recipe rank
 (it is 1 for the ordinary enchanting recipes in the 3.3.5a fixture). Inventory
 type, weapon subclass, item minimum/maximum level and enchant-level requirements
@@ -107,14 +114,21 @@ Native DK runeforges use actual trainer acquisition levels: Fallen Crusader at70
 Stoneskin Gargoyle at72. Level70 tank packages retain a legal sourced enchant;
 they do not grant the later runeforge early.
 
+Native Dual Wield674 is trained for its normal warrior/hunter/rogue/DK class
+requirements, independently of its additional use by a shaman talent. Fury's
+Titan Grip loadout uses two-hand axes, maces or swords. Equipment failures expose
+the native result code, weapon subclass and actual dual-wield/Titan Grip state.
+
 The default profession-rank ceilings are 285/300 for level-60 normal/pre-raid,
 330/350/375 at level 70 and 400/425/450 at level 80. Non-meta gems use uncommon
 normal, rare heroic and rare level-70 or epic level-80 pre-raid families. Gem
 items must have proven crafting sources, the configured quality/item level,
 valid DBC properties and no profession-only/unique conflict. Socket colors are
 preferred; a bounded repair may use a proven prismatic/alternative gem to
-activate the role's meta. Actual DBC color/count/relative-color conditions are
-checked. An inactive meta is rejected. Socket bonuses are added only when all
+activate the role's meta. Meta candidates come from the crafted, level-appropriate
+pool and are ranked by role effects. Bounded alternatives are tried against the
+loadout's actual native sockets and DBC color/count/relative-color conditions;
+the exact active choice is frozen. An inactive meta is rejected. Socket bonuses are added only when all
 native socket colors match. No gem slots are invented for Vanilla gear.
 
 Enemy levels default to character level +2 for normal/heroic and +3 for

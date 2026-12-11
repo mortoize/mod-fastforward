@@ -1,4 +1,5 @@
 #include "FFClassHandler.h"
+#include "FFPreparationPolicy.h"
 #include "DBCStores.h"
 #include "QuestDef.h"
 #include "SpellMgr.h"
@@ -30,6 +31,10 @@ void FFClassHandler::LearnSkills(Player* p)
 
     // Weapons & Armor
     LearnWeaponSkills(p);
+    // Dual Wield674 is also learned by a shaman talent, so the global
+    // IsAdditionalTalentSpell filter cannot identify its native class training.
+    if (FFPreparation::CanTrainNativeDualWield(p->getClass(),level))
+        p->learnSpell(674);
     LearnArmorSkills(p);
 
     p->UpdateSkillsToMaxSkillsForLevel();

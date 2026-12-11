@@ -246,7 +246,7 @@ TEST(FFPreparationPolicy, DeathKnightProfilesKeepWrathRoleChoicesExplicit)
 
 TEST(FFPreparationPolicy, AuxiliaryRelicsAreVersionedAndSpecSpecific)
 {
-    Request holy,protection,cat,bear;
+    Request holy,protection,cat,bear,restoration;
     std::string error;
     ASSERT_TRUE(ParsePaladin("--level 80 --gear normal --role heal --spec holy",holy,error));
     ASSERT_TRUE(ParsePaladin("--level 80 --gear normal --role tank --spec protection",protection,error));
@@ -259,6 +259,9 @@ TEST(FFPreparationPolicy, AuxiliaryRelicsAreVersionedAndSpecSpecific)
     EXPECT_TRUE(RelicAllowed(*cat.Specialization,40713));
     EXPECT_FALSE(RelicAllowed(*bear.Specialization,40713));
     EXPECT_TRUE(RelicAllowed(*bear.Specialization,33509));
+    ASSERT_TRUE(Parse("Druid --level 60 --gear normal --role heal --spec restoration",11,false,restoration,error));
+    EXPECT_TRUE(RelicAllowed(*restoration.Specialization,22398));
+    EXPECT_FALSE(RelicAllowed(*restoration.Specialization,23198));
 }
 
 TEST(FFPreparationPolicy, BearNeverReceivesParryBlockOrDefensePriority)
@@ -421,6 +424,10 @@ TEST(FFPreparationPolicy, MetaRequiresActualColorsAndSupportsPrismaticCounts)
     EXPECT_FALSE(MetaFits({1,2,0,2},relative));
     EXPECT_FALSE(MetaFits({1,3,0,2},{{5,5,0,1}}));
     EXPECT_FALSE(MetaFits({1,3,0,2},{{2,9,0,1}}));
+    // One prismatic gem contributes one of each color, not two blue. A meta
+    // with three one-color minima can activate in that same native socket.
+    EXPECT_FALSE(MetaFits({1,1,1,1},chaotic));
+    EXPECT_TRUE(MetaFits({1,1,1,1},{{2,5,0,1},{3,5,0,1},{4,5,0,1}}));
 }
 
 TEST(FFPreparationPolicy, SharedCloaksAndJewelryDoNotRequireClassBodyArmor)
@@ -460,4 +467,32 @@ TEST(FFPreparationPolicy, OffensiveTrinketsContributeDamageAndTankThreatButNever
     EXPECT_LT(OffensiveProcWeight(*tank.Specialization,true),OffensiveProcWeight(*damage.Specialization,true));
     EXPECT_EQ(OffensiveProcWeight(*damage.Specialization,false),0);
     EXPECT_EQ(OffensiveProcWeight(*healer.Specialization,true),0);
+}
+
+TEST(FFPreparationPolicy, NativeCreateItemTwoProvesExplicitOutputWithoutAcceptingRandomLoot)
+{
+    EXPECT_TRUE(HasExplicitCraftOutput(24,39996));
+    EXPECT_TRUE(HasExplicitCraftOutput(157,39919));
+    EXPECT_FALSE(HasExplicitCraftOutput(24,0));
+    EXPECT_FALSE(HasExplicitCraftOutput(157,0));
+    EXPECT_FALSE(HasExplicitCraftOutput(59,39919));
+    EXPECT_FALSE(HasExplicitCraftOutput(53,39919));
+}
+
+TEST(FFPreparationPolicy, NativeDualWieldTrainingAndTitanGripUseRealClassAndWeaponRestrictions)
+{
+    EXPECT_FALSE(CanTrainNativeDualWield(1,19));
+    EXPECT_TRUE(CanTrainNativeDualWield(1,20));
+    EXPECT_FALSE(CanTrainNativeDualWield(3,19));
+    EXPECT_TRUE(CanTrainNativeDualWield(3,20));
+    EXPECT_FALSE(CanTrainNativeDualWield(4,9));
+    EXPECT_TRUE(CanTrainNativeDualWield(4,10));
+    EXPECT_FALSE(CanTrainNativeDualWield(6,54));
+    EXPECT_TRUE(CanTrainNativeDualWield(6,55));
+    EXPECT_FALSE(CanTrainNativeDualWield(7,80)); // Shaman requires its talent.
+    EXPECT_FALSE(CanTrainNativeDualWield(8,80));
+    for (uint32_t weapon : {1u,5u,8u})
+        EXPECT_TRUE(TitanGripWeaponSubclass(weapon));
+    for (uint32_t weapon : {0u,4u,6u,7u,10u,15u,20u})
+        EXPECT_FALSE(TitanGripWeaponSubclass(weapon));
 }

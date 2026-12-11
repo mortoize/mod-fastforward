@@ -265,6 +265,24 @@ inline bool RequiresBodyArmorClass(uint32_t inventoryType)
     return false;
 }
 
+inline bool HasExplicitCraftOutput(uint32_t effect, uint32_t item)
+{
+    // Native SPELL_EFFECT_CREATE_ITEM and SPELL_EFFECT_CREATE_ITEM_2 carry the
+    // actual created item. Random loot/discovery without an item is not proof.
+    return item && (effect == 24 || effect == 157);
+}
+
+inline bool CanTrainNativeDualWield(uint8_t classId, uint8_t level)
+{
+    return ((classId == 1 || classId == 3) && level >= 20) || (classId == 4 && level >= 10)
+        || (classId == 6 && level >= 55);
+}
+
+inline bool TitanGripWeaponSubclass(uint32_t subclass)
+{
+    return subclass == 1 || subclass == 5 || subclass == 8; // two-hand axe/mace/sword
+}
+
 inline bool TalentPrerequisiteSatisfied(bool referencedTalentExists, uint32_t allocatedRanks, uint32_t requiredZeroBasedRank)
 {
     // Match Player::LearnTalent: orphaned DependsOn IDs in3.3.5a DBC data do

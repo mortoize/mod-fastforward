@@ -278,7 +278,7 @@ void LoadJobs()
         } while (result->NextRow());
 }
 
-void ExpandLoot(uint32 lootId, LootTable const& table, LootTable const& references, uint8 expansion, uint8 source, uint16 mode, std::unordered_set<uint32>& visited)
+void ExpandLoot(uint32 lootId, LootTable const& table, LootTable const& references, uint8 expansion, uint8 source, uint16 mode, std::unordered_set<uint32>& visited, uint32 onlyItem = 0)
 {
     if (&table == &references && !visited.insert(lootId).second)
         return;
@@ -290,8 +290,8 @@ void ExpandLoot(uint32 lootId, LootTable const& table, LootTable const& referenc
         if (!(row.Mode & mode))
             continue;
         if (row.Reference)
-            ExpandLoot(row.Reference, references, references, expansion, source, mode, visited);
-        else if (row.Item)
+            ExpandLoot(row.Reference, references, references, expansion, source, mode, visited,onlyItem);
+        else if (row.Item && (!onlyItem || row.Item == onlyItem))
             Sources[row.Item][expansion] |= source;
     }
 }
@@ -316,7 +316,7 @@ void CollectEnchants(uint32 spellId, uint8 expansion, uint32 rank, uint8 depth =
     {
         if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM)
             EnchantSources[effect.MiscValue].push_back({expansion,rank,spell->EquippedItemClass,uint32(spell->EquippedItemSubClassMask),uint32(spell->EquippedItemInventoryTypeMask),spell->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF) ? 0u : spell->BaseLevel,depth ? spell->MaxLevel : 0u});
-        if (effect.Effect == SPELL_EFFECT_CREATE_ITEM)
+        if (HasExplicitCraftOutput(effect.Effect,effect.ItemType))
             if (auto const* item = sObjectMgr->GetItemTemplate(effect.ItemType))
                 for (auto const& use : item->Spells)
                     if (use.SpellId > 0)
@@ -433,6 +433,19 @@ void LoadSources()
         for (auto entry : quest->RewardChoiceItemId)
             addSupplement(entry, Quest,uint8(map->Expansion()));
     } while (questSources->NextRow());
+    // Scripted relic source anchor v1: Mor Grayhoof is summoned in LBRS, has
+    // no creature spawn row and is not an instance_encounters credit. Native
+    // boss_mor_grayhoof/blackrock_spire script binding + the actual loot graph
+    // prove Idol of Rejuvenation22398; no other item/pool is added by this anchor.
+    auto const* relicMap = sMapStore.LookupEntry(229);
+    auto const* relicBoss = sObjectMgr->GetCreatureTemplate(16080);
+    uint32 const relicScript = sObjectMgr->GetScriptId("boss_mor_grayhoof");
+    if (relicMap && relicMap->IsNonRaidDungeon() && relicMap->Expansion() == 0
+        && relicBoss && relicScript && relicBoss->ScriptID == relicScript)
+    {
+        std::unordered_set<uint32> visited;
+        ExpandLoot(relicBoss->lootid,creatures,references,0,Normal,1,visited,22398);
+    }
     // SkillLineAbility.MinSkillLineRank is 1 for ordinary recipe rows in 3.3.5a;
     // it is not the recipe's profession requirement. Use actual acquisition data.
     std::unordered_map<uint32,uint32> recipeRanks;
@@ -477,7 +490,7 @@ void LoadSources()
             uint8 const expansion = rank->second > 375 ? 2 : rank->second > 300 ? 1 : 0;
             CollectEnchants(ability->Spell,expansion,rank->second);
             for (auto const& effect : spell->GetEffects())
-                if (effect.Effect == SPELL_EFFECT_CREATE_ITEM)
+                if (HasExplicitCraftOutput(effect.Effect,effect.ItemType))
                     addSupplement(effect.ItemType, Craft,expansion);
         }
     }
@@ -601,7 +614,7 @@ bool SlotMatches(uint8 slot, ItemTemplate const& item, Spec const& spec)
         if (twoHand)
             return type == INVTYPE_2HWEAPON;
         if (spec.Class == 1 && spec.DualWield)
-            return type == INVTYPE_2HWEAPON;
+            return type == INVTYPE_2HWEAPON && TitanGripWeaponSubclass(item.SubClass);
         // Casters use a 1H weapon + offhand (shields for paladin/shaman).
         return type == INVTYPE_WEAPON || type == INVTYPE_WEAPONMAINHAND;
     }
@@ -612,7 +625,7 @@ bool SlotMatches(uint8 slot, ItemTemplate const& item, Spec const& spec)
         if (spec.DualWield)
         {
             if (spec.Class == 1)
-                return type == INVTYPE_2HWEAPON;
+                return type == INVTYPE_2HWEAPON && TitanGripWeaponSubclass(item.SubClass);
             return type == INVTYPE_WEAPON || type == INVTYPE_WEAPONOFFHAND;
         }
         return spec.Caster && type == INVTYPE_HOLDABLE;
@@ -1235,8 +1248,13 @@ double MetaPenalty(Plan const& plan)
                 for (uint8 i = 0; i < 5; ++i)
                 {
                     uint8 const color = condition->Color[i];
-                    if (!color || color > 4 || condition->CompareColor[i] > 4)
+                    if (!color)
                         continue;
+                    if (color > 4 || condition->CompareColor[i] > 4)
+                    {
+                        penalty += 1000;
+                        continue;
+                    }
                     double const actual = colors[color - 1];
                     double const required = condition->CompareColor[i] ? colors[condition->CompareColor[i] - 1] : condition->Value[i];
                     if (condition->Comparator[i] == 2) penalty += std::max(actual - required + 1,0.0);
@@ -1246,6 +1264,82 @@ double MetaPenalty(Plan const& plan)
                 }
             }
     return penalty;
+}
+
+std::vector<uint32> MetaCandidates(Request const& request, Plan const& plan)
+{
+    std::vector<std::pair<uint32,double>> candidates;
+    for (uint32 gem : CraftGems)
+    {
+        auto const* item = sObjectMgr->GetItemTemplate(gem);
+        auto const* properties = item ? sGemPropertiesStore.LookupEntry(item->GemProperties) : nullptr;
+        if (!item || !properties || !(properties->color & 1) || item->Quality != ITEM_QUALITY_RARE
+            || item->ItemLevel != request.Level || !GemAllowed(gem,request))
+            continue;
+        double const score = EnhancementScore(properties->spellitemenchantement,request,plan);
+        if (score > 0)
+            candidates.emplace_back(gem,score);
+    }
+    std::sort(candidates.begin(),candidates.end(),[](auto const& left, auto const& right)
+        { return left.second > right.second || (left.second == right.second && left.first < right.first); });
+    std::vector<uint32> result;
+    for (auto const& [gem,score] : candidates)
+        if (result.size() < 64)
+            result.push_back(gem);
+    return result;
+}
+
+bool RepairMeta(Request const& request, Plan& plan)
+{
+    for (uint8 pass = 0; pass < 24 && MetaPenalty(plan) > 0; ++pass)
+    {
+        double const before = MetaPenalty(plan);
+        double bestPenalty = before;
+        double bestCost = 1e30;
+        std::size_t bestIndex = 0;
+        PlannedEnhancement best{};
+        std::vector<uint32> gems = {BestGem(2,request,plan),BestGem(4,request,plan),BestGem(8,request,plan),request.Level == 80 ? 49110u : 22459u};
+        for (std::size_t index = 0; index < plan.Enhancements.size(); ++index)
+        {
+            auto const original = plan.Enhancements[index];
+            auto const* oldItem = sObjectMgr->GetItemTemplate(original.Gem);
+            auto const* oldProperties = oldItem ? sGemPropertiesStore.LookupEntry(oldItem->GemProperties) : nullptr;
+            if (!oldProperties || oldProperties->color & 1)
+                continue;
+            for (uint32 gem : gems)
+            {
+                if (!gem || gem == original.Gem || !GemAllowed(gem,request))
+                    continue;
+                auto const* candidate = sObjectMgr->GetItemTemplate(gem);
+                bool unique = true;
+                for (std::size_t other = 0; other < plan.Enhancements.size(); ++other)
+                    if (other != index && plan.Enhancements[other].Gem == gem && (candidate->MaxCount == 1 || candidate->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE) || candidate->ItemLimitCategory))
+                        unique = false;
+                if (!unique)
+                    continue;
+                auto const* properties = sGemPropertiesStore.LookupEntry(candidate->GemProperties);
+                plan.Enhancements[index] = {original.Slot,original.EnchantmentSlot,properties->spellitemenchantement,gem};
+                double const penalty = MetaPenalty(plan);
+                double const cost = EnhancementScore(original.Enchantment,request,plan) - EnhancementScore(properties->spellitemenchantement,request,plan);
+                plan.Enhancements[index] = original;
+                if (penalty < bestPenalty || (penalty == bestPenalty && penalty < before && cost < bestCost))
+                {
+                    bestPenalty = penalty; bestCost = cost; bestIndex = index;
+                    best = {original.Slot,original.EnchantmentSlot,properties->spellitemenchantement,gem};
+                }
+            }
+        }
+        if (!best.Gem)
+        {
+            return false;
+        }
+        plan.Enhancements[bestIndex] = best;
+    }
+    if (MetaPenalty(plan) > 0)
+    {
+        return false;
+    }
+    return true;
 }
 
 bool PlanEnhancements(Request const& request, Plan& plan, std::string& error)
@@ -1292,10 +1386,9 @@ bool PlanEnhancements(Request const& request, Plan& plan, std::string& error)
                 uint32 gem = 0;
                 if (color & 1)
                 {
-                    auto const& spec = *request.Specialization;
-                    gem = spec.CombatRole == Role::Tank ? (request.Level == 80 ? 41380 : 25896) : spec.CombatRole == Role::Heal ? (request.Level == 80 ? 41401 : 25901) : spec.Caster ? (request.Level == 80 ? 41285 : 34220) : (request.Level == 80 ? 41398 : 32409);
-                    if (!GemAllowed(gem,request))
-                        gem = 0;
+                    auto const candidates = MetaCandidates(request,plan);
+                    if (!candidates.empty())
+                        gem = candidates.front();
                 }
                 else
                     gem = BestGem(color,request,plan);
@@ -1308,55 +1401,40 @@ bool PlanEnhancements(Request const& request, Plan& plan, std::string& error)
                 plan.Enhancements.push_back({entry.Slot,uint8(SOCK_ENCHANTMENT_SLOT + socket),properties->spellitemenchantement,gem});
             }
         }
-    for (uint8 pass = 0; pass < 24 && MetaPenalty(plan) > 0; ++pass)
+    auto const frozenColors = plan.Enhancements;
+    if (!RepairMeta(request,plan))
     {
-        double const before = MetaPenalty(plan);
-        double bestPenalty = before;
-        double bestCost = 1e30;
-        std::size_t bestIndex = 0;
-        PlannedEnhancement best{};
-        std::vector<uint32> gems = {BestGem(2,request,plan),BestGem(4,request,plan),BestGem(8,request,plan),request.Level == 80 ? 49110u : 22459u};
-        for (std::size_t index = 0; index < plan.Enhancements.size(); ++index)
+        bool repaired = false;
+        uint32 attempts = 0;
+        auto const candidates = MetaCandidates(request,plan);
+        for (std::size_t index = 0; index < frozenColors.size() && !repaired; ++index)
         {
-            auto const original = plan.Enhancements[index];
-            auto const* oldItem = sObjectMgr->GetItemTemplate(original.Gem);
+            auto const* oldItem = sObjectMgr->GetItemTemplate(frozenColors[index].Gem);
             auto const* oldProperties = oldItem ? sGemPropertiesStore.LookupEntry(oldItem->GemProperties) : nullptr;
-            if (!oldProperties || oldProperties->color & 1)
+            if (!oldProperties || !(oldProperties->color & 1))
                 continue;
-            for (uint32 gem : gems)
+            for (uint32 gem : candidates)
             {
-                if (!gem || gem == original.Gem || !GemAllowed(gem,request))
-                    continue;
-                auto const* candidate = sObjectMgr->GetItemTemplate(gem);
-                bool unique = true;
-                for (std::size_t other = 0; other < plan.Enhancements.size(); ++other)
-                    if (other != index && plan.Enhancements[other].Gem == gem && (candidate->MaxCount == 1 || candidate->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE) || candidate->ItemLimitCategory))
-                        unique = false;
-                if (!unique)
-                    continue;
-                auto const* properties = sGemPropertiesStore.LookupEntry(candidate->GemProperties);
-                plan.Enhancements[index] = {original.Slot,original.EnchantmentSlot,properties->spellitemenchantement,gem};
-                double const penalty = MetaPenalty(plan);
-                double const cost = EnhancementScore(original.Enchantment,request,plan) - EnhancementScore(properties->spellitemenchantement,request,plan);
-                plan.Enhancements[index] = original;
-                if (penalty < bestPenalty || (penalty == bestPenalty && penalty < before && cost < bestCost))
+                if (++attempts > 64)
+                    break;
+                Plan alternative = plan;
+                alternative.Enhancements = frozenColors;
+                auto const* properties = sGemPropertiesStore.LookupEntry(sObjectMgr->GetItemTemplate(gem)->GemProperties);
+                alternative.Enhancements[index].Gem = gem;
+                alternative.Enhancements[index].Enchantment = properties->spellitemenchantement;
+                if (RepairMeta(request,alternative))
                 {
-                    bestPenalty = penalty; bestCost = cost; bestIndex = index;
-                    best = {original.Slot,original.EnchantmentSlot,properties->spellitemenchantement,gem};
+                    plan.Enhancements = std::move(alternative.Enhancements);
+                    repaired = true;
+                    break;
                 }
             }
         }
-        if (!best.Gem)
+        if (!repaired)
         {
-            error = "The allowed gem package cannot activate the selected meta gem; no inactive meta or partial job was accepted.";
+            error = "No source-verified role meta can be activated by this loadout's native sockets and frozen gem package.";
             return false;
         }
-        plan.Enhancements[bestIndex] = best;
-    }
-    if (MetaPenalty(plan) > 0)
-    {
-        error = "Meta gem requirements remain unmet after the bounded repair pass.";
-        return false;
     }
     if (plan.Gems)
         for (auto const& entry : plan.Equipment)
@@ -1822,15 +1900,16 @@ void Prepare(Job& job, Player* player)
             if (enchant.Slot == slot)
                 item->SetEnchantment(EnchantmentSlot(enchant.EnchantmentSlot),enchant.Enchantment,0,0);
         uint16 destination = 0;
-        if (player->CanEquipItem(slot,destination,item.get(),false,false) != EQUIP_ERR_OK)
+        InventoryResult const equipResult = player->CanEquipItem(slot,destination,item.get(),false,false);
+        if (equipResult != EQUIP_ERR_OK)
         {
-            State(job,"failed",Acore::StringFormat("Core loadout validation rejected item {} in slot {}. Disconnected without saving.",item->GetEntry(),slot));
+            State(job,"failed",Acore::StringFormat("Core loadout validation rejected item {} in slot {}: equip-error={} subclass={} dual-wield={} titan-grip={}. Disconnected without saving.",item->GetEntry(),slot,uint32(equipResult),item->GetTemplate()->SubClass,player->CanDualWield(),player->CanTitanGrip()));
             deliveries.clear();
             DiscardChanges(player);
             return;
         }
         RecordItem(transaction,job.Id,item.get(),slot,1);
-        player->EquipItem(uint16(slot),item.release(),true);
+        player->EquipItem(destination,item.release(),true);
     }
     if (!GrantClassSupplies(player,job.Preparation,job.Id,transaction,deliveries))
     {
@@ -2093,7 +2172,7 @@ public:
         {
             std::string const level = i == 0 ? "60" : i == 1 ? "70" : "80";
             NormalCaps[i] = sConfigMgr->GetOption<uint32>("FastForward.Preparation.NormalCap" + level,NormalCaps[i]);
-            HeroicCaps[i] = sConfigMgr->GetOption<uint32>("FastForward.Preparation.HeroicCap" + level,HeroicCaps[i]);
+            HeroicCaps[i] = i ? sConfigMgr->GetOption<uint32>("FastForward.Preparation.HeroicCap" + level,HeroicCaps[i]) : 0;
             PreRaidCaps[i] = sConfigMgr->GetOption<uint32>("FastForward.Preparation.PreRaidCap" + level,PreRaidCaps[i]);
             auto parseMaps = [i,&level](std::array<std::unordered_set<uint32>,3>& maps, char const* mode)
             {
@@ -2112,7 +2191,10 @@ public:
                 }
             };
             parseMaps(NormalMaps,"Normal");
-            parseMaps(HeroicMaps,"Heroic");
+            if (i)
+                parseMaps(HeroicMaps,"Heroic");
+            else
+                HeroicMaps[i].clear();
         }
         PreRaidSources = Normal | Heroic;
         if (sConfigMgr->GetOption<bool>("FastForward.Preparation.PreRaid.Quests",true)) PreRaidSources |= Quest;
