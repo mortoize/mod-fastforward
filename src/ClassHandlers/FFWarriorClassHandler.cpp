@@ -134,6 +134,6 @@ void FFWarriorClassHandler::HandleClassFeatures(Player* p)
 
     for (uint32 questId : warriorQuests)
     {
-        TryCompleteNewQuest(p, questId);
+        LearnClassQuestRewards(p, questId);
     }
 }

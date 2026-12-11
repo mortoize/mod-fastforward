@@ -10,7 +10,7 @@
 #
 #    FastForward.Enable
 #        Description: Enable FastForward functionality.
-#            If set to 0, prep commands will be ignored and prepped characters will not be fast-forwarded
+#            If set to 0, character preparation mutations are disabled.
 #        Default:     0 - Disabled
 #                     1 - Enabled
 #
@@ -21,9 +21,81 @@ FastForward.Enable = 1
 #    FastForward.MaxAllowableLevel
 #    FastForward.MinAllowableLevel
 #        Description: Maximum and minimum allowable levels for fast-forward.
-#            These values are inclusive, and control which range of levels players are allowed to choose for their fast-forwarded characters. There is a complete lower bound of 10 and a complete upper bound of 80.
+#            Only the supported targets 60/70/80 inside these inclusive bounds
+#            are accepted. Other numeric levels are never silently rounded.
 #        Default:     80 (Max)
-#                     10 (Min)
+#                     60 (Min)
 
 FastForward.MaxAllowableLevel = 80
-FastForward.MinAllowableLevel = 10
+FastForward.MinAllowableLevel = 60
+
+# Explicit GM/Console/SOAP preparation. Restart is required after initially
+# enabling it, applying schema changes or changing world loot data.
+FastForward.Preparation.Enable = 1
+
+# Playerbots already owns bot equipment/progression; human targets are default.
+FastForward.Preparation.AllowBots = 0
+
+# Number of successful/failed online jobs processed per second (1..10).
+# Offline or temporarily busy characters remain queued without SQL polling.
+FastForward.Preparation.JobsPerSecond = 1
+FastForward.Preparation.MaxQueuedJobs = 128
+FastForward.Preparation.ReservationMinutes = 60
+
+# Utilities are deliberately opt-in. No global Dalaran homebind, taxi unlock,
+# broad reputation grant or preparation gold is applied.
+FastForward.Preparation.Riding = 0
+
+# Optional preparation packages. They are frozen into each durable blueprint.
+# Normal / heroic / pre-raid choose increasingly strong profession-rank and
+# gem-quality packages, all verified against actual recipe and DBC sources.
+FastForward.Preparation.Gems = 0
+FastForward.Preparation.Enchants = 0
+
+# Repair hit/expertise/defense deficits using alternatives in the SAME source
+# pool. A remaining shortfall is always reported; strict mode rejects the job.
+# Bears never receive defense/parry/block priorities. Healers have no hit target.
+FastForward.Preparation.OptimizeStats = 1
+FastForward.Preparation.RequireStatCaps = 0
+FastForward.Preparation.NormalEnemyLevelDifference = 2
+FastForward.Preparation.HeroicEnemyLevelDifference = 2
+FastForward.Preparation.PreRaidEnemyLevelDifference = 3
+
+# Optional overrides, resolved at config load and then snapshotted. A more
+# specific level.gear.class.spec key overrides level.gear, then global defaults.
+# FastForward.Preparation.Gems.80.pre-raid = 1
+# FastForward.Preparation.Enchants.80.pre-raid.paladin.protection = 1
+# FastForward.Preparation.EnchantRankCap.80.pre-raid = 450
+# FastForward.Preparation.GemQuality.80.pre-raid = 4
+# FastForward.Preparation.GemItemLevel.80.pre-raid = 80
+
+# Explicit DK-only introduction skip: completes starter class quests and moves
+# the character out of Acherus. Leave disabled to preserve starter progression.
+FastForward.Preparation.SkipDeathKnightIntro = 0
+
+# Source eligibility is mandatory, in addition to these item-level ceilings.
+# 60 heroic is invalid. 80 pre-raid targets current ICC progression.
+FastForward.Preparation.NormalCap60 = 65
+FastForward.Preparation.NormalCap70 = 115
+FastForward.Preparation.NormalCap80 = 219
+FastForward.Preparation.HeroicCap70 = 125
+FastForward.Preparation.HeroicCap80 = 232
+FastForward.Preparation.PreRaidCap60 = 85
+FastForward.Preparation.PreRaidCap70 = 125
+FastForward.Preparation.PreRaidCap80 = 264
+
+# Optional native dungeon map allowlists for each content phase. Empty means
+# every native non-raid dungeon of that expansion. Restart after changing these.
+# For example normal/heroic 80 may include or exclude late ICC 5-player maps
+# 632 (Forge of Souls), 658 (Pit of Saron), 668 (Halls of Reflection).
+FastForward.Preparation.NormalMaps60 = ""
+FastForward.Preparation.NormalMaps70 = ""
+FastForward.Preparation.NormalMaps80 = ""
+FastForward.Preparation.HeroicMaps70 = ""
+FastForward.Preparation.HeroicMaps80 = ""
+
+# Pre-raid may supplement dungeon drops from these non-raid source families.
+# Vendor inclusion is restricted to PvE Badge/Emblem costs, never PvP/raid tokens.
+FastForward.Preparation.PreRaid.Quests = 1
+FastForward.Preparation.PreRaid.Crafting = 1
+FastForward.Preparation.PreRaid.EmblemVendors = 1

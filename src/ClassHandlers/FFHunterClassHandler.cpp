@@ -138,6 +138,6 @@ void FFHunterClassHandler::HandleClassFeatures(Player* p)
 
     for (uint32 questId : hunterQuests)
     {
-        TryCompleteNewQuest(p, questId);
+        LearnClassQuestRewards(p, questId);
     }
 }

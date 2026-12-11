@@ -140,9 +140,9 @@ FFSpec* FFSpecMgr::GetSpecInfo(uint8 spec, uint8 classActual) {
         break;
     case UNDECIDED_HOLY:
         if (classActual == CLASS_PALADIN) {
-            info->fforiginal = PALADIN_PROTECTION;
+            info->fforiginal = PALADIN_HOLY;
             info->ffclass = CLASS_PALADIN;
-            info->ffspec = TALENT_TREE_PALADIN_PROTECTION;
+            info->ffspec = TALENT_TREE_PALADIN_HOLY;
         }
         else {
             info->fforiginal = PRIEST_HOLY;

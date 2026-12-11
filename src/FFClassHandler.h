@@ -36,9 +36,10 @@ private:
 protected:
     FFSpec* specInfo;
     uint8 level;
+    bool utilityProgression = false;
 
     void LearnForLevel(Player* p, const std::unordered_map<uint8, std::vector<uint32>>& spellMap);
-    static bool TryCompleteNewQuest(Player* p, uint32 questId);
+    static bool LearnClassQuestRewards(Player* p, uint32 questId);
     static void LearnPlateSkill(Player* p, uint8 targetLevel) {
         if (targetLevel >= 40) {
             p->learnSpell(750); // Plate
@@ -56,7 +57,8 @@ public:
         specInfo = spec;
         level = pLevel;
     }
-    ~FFClassHandler() {}
+    virtual ~FFClassHandler() = default;
+    void SetUtilityProgression(bool enabled) { utilityProgression = enabled; }
 
     virtual void LearnSkills(Player* p);
     virtual void HandleClassFeatures(Player* /* p */) {}

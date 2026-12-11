@@ -1,0 +1,360 @@
+#include "FFPreparationPolicy.h"
+#include <gtest/gtest.h>
+
+using namespace FFPreparation;
+
+TEST(FFPreparationPolicy, SuccessfulCommitSurvivesDiagnosticReadFailure)
+{
+    EXPECT_EQ(ResolvePersistenceOutcome(true,false),PersistenceOutcome::CompletedDiagnosticWarning);
+    EXPECT_EQ(ResolvePersistenceOutcome(true,true),PersistenceOutcome::Completed);
+}
+
+TEST(FFPreparationPolicy, StaleCompletionReadCannotOverrideFailedCommit)
+{
+    EXPECT_EQ(ResolvePersistenceOutcome(false,true),PersistenceOutcome::Failed);
+    EXPECT_EQ(ResolvePersistenceOutcome(false,false),PersistenceOutcome::Failed);
+}
+
+TEST(FFPreparationPolicy, DeathKnightRuneforgesRespectNativeTrainerLevels)
+{
+    EXPECT_FALSE(NativeRuneforgeAvailable(60,3368));
+    EXPECT_TRUE(NativeRuneforgeAvailable(70,3368));
+    EXPECT_FALSE(NativeRuneforgeAvailable(70,3847));
+    EXPECT_FALSE(NativeRuneforgeAvailable(71,3847));
+    EXPECT_TRUE(NativeRuneforgeAvailable(72,3847));
+    EXPECT_TRUE(NativeRuneforgeAvailable(80,3847));
+    EXPECT_FALSE(NativeRuneforgeAvailable(80,999999));
+}
+
+TEST(FFPreparationPolicy, NumericPrefixRequestKeyCannotSelectAnotherJobId)
+{
+    EXPECT_EQ(JobIdForLookup("123-request"),0);
+    EXPECT_EQ(JobIdForLookup("123abc"),0);
+    EXPECT_EQ(JobIdForLookup("20261211-icc"),0);
+    EXPECT_EQ(JobIdForLookup("qa-pal-001"),0);
+    EXPECT_EQ(JobIdForLookup("4294967296"),0);
+    EXPECT_EQ(JobIdForLookup("123"),123);
+    EXPECT_EQ(JobIdForLookup("000123"),123);
+    EXPECT_EQ(JobIdForLookup(""),0);
+}
+
+namespace
+{
+bool ParsePaladin(std::string const& args, Request& result, std::string& error)
+{
+    return Parse("Testpal " + args,2,false,result,error);
+}
+}
+
+TEST(FFPreparationPolicy, AcceptsLevel80IccProtection)
+{
+    Request request;
+    std::string error;
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear pre-raid --role tank --spec protection",request,error)) << error;
+    EXPECT_EQ(request.Level,80);
+    EXPECT_EQ(request.Raid,"icc");
+    EXPECT_EQ(request.Specialization->Template,1);
+    EXPECT_EQ(request.Specialization->CombatRole,Role::Tank);
+}
+
+TEST(FFPreparationPolicy, RejectsHeroicAt60WithoutFallback)
+{
+    Request request;
+    std::string error;
+    EXPECT_FALSE(ParsePaladin("--level 60 --gear heroic --role tank --spec protection",request,error));
+    EXPECT_NE(error.find("no heroic"),std::string::npos);
+}
+
+TEST(FFPreparationPolicy, SeparatesNormalHeroicAndPreRaidSources)
+{
+    EXPECT_TRUE(EligibleSource(Normal,Gear::Normal));
+    EXPECT_FALSE(EligibleSource(Heroic,Gear::Normal));
+    EXPECT_FALSE(EligibleSource(Normal,Gear::Heroic));
+    EXPECT_TRUE(EligibleSource(Heroic,Gear::Heroic));
+    EXPECT_FALSE(EligibleSource(Vendor,Gear::Normal));
+    EXPECT_FALSE(EligibleSource(Craft,Gear::Heroic));
+    EXPECT_TRUE(EligibleSource(Craft|Quest|Vendor,Gear::PreRaid));
+    EXPECT_FALSE(EligibleSource(0,Gear::PreRaid));
+}
+
+TEST(FFPreparationPolicy, HolyPaladinCannotSelectTankRole)
+{
+    Request request;
+    std::string error;
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear normal --role tank --spec holy",request,error));
+    EXPECT_TRUE(ParsePaladin("--level 80 --gear normal --role heal --spec holy",request,error));
+    ASSERT_NE(request.Specialization,nullptr);
+    EXPECT_EQ(request.Specialization->Legacy,4);
+    EXPECT_TRUE(request.Specialization->Caster);
+}
+
+TEST(FFPreparationPolicy, RejectsWrongClassAndAmbiguousRole)
+{
+    Request request;
+    std::string error;
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear normal --role dd --spec fire",request,error));
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear normal --role tank --spec protection --class warrior",request,error));
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear normal --role healer --spec holy",request,error));
+}
+
+TEST(FFPreparationPolicy, ReservationRequiresExplicitMatchingClass)
+{
+    Request request;
+    std::string error;
+    EXPECT_FALSE(Parse("ACCOUNT --level 70 --gear normal --role heal --spec holy",0,true,request,error));
+    ASSERT_TRUE(Parse("ACCOUNT --class paladin --level 70 --gear normal --role heal --spec holy",0,true,request,error));
+    EXPECT_EQ(request.Specialization->Class,2);
+    EXPECT_EQ(request.Specialization->Legacy,4);
+}
+
+TEST(FFPreparationPolicy, RejectsMalformedAndUnsupportedLevels)
+{
+    for (auto const* level : {"80junk","79","0","-80","999999999999999999999","+80"})
+    {
+        Request request;
+        std::string error;
+        EXPECT_FALSE(ParsePaladin(std::string("--level ") + level + " --gear normal --role tank --spec protection",request,error)) << level;
+    }
+}
+
+TEST(FFPreparationPolicy, RejectsDuplicateUnknownAndMissingOptions)
+{
+    for (auto const* suffix : {" --level 70"," --surprise yes"," --format"," --gear --format json"})
+    {
+        Request request;
+        std::string error;
+        EXPECT_FALSE(ParsePaladin(std::string("--level 80 --gear normal --role tank --spec protection") + suffix,request,error)) << suffix;
+    }
+}
+
+TEST(FFPreparationPolicy, EnforcesLevelSpecificRaidTarget)
+{
+    Request request;
+    std::string error;
+    ASSERT_TRUE(ParsePaladin("--level 70 --gear pre-raid --role tank --spec protection",request,error));
+    EXPECT_EQ(request.Raid,"karazhan");
+    ASSERT_TRUE(ParsePaladin("--level 60 --gear pre-raid --role tank --spec protection",request,error));
+    EXPECT_EQ(request.Raid,"molten-core");
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear pre-raid --role tank --spec protection --raid naxx",request,error));
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear normal --role tank --spec protection --raid icc",request,error));
+}
+
+TEST(FFPreparationPolicy, RequiresSafeTransportRetryKeyAndFormat)
+{
+    Request request;
+    std::string error;
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear heroic --role tank --spec protection --request-id web_123-retry --format json",request,error));
+    EXPECT_TRUE(request.Json);
+    EXPECT_EQ(request.RequestId,"web_123-retry");
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear heroic --role tank --spec protection --request-id bad'key",request,error));
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear heroic --role tank --spec protection --request-id 123",request,error));
+    EXPECT_FALSE(ParsePaladin("--level 80 --gear heroic --role tank --spec protection --format xml",request,error));
+}
+
+TEST(FFPreparationPolicy, PayloadMakesIdempotenceSensitiveToEveryOperationField)
+{
+    Request first,second;
+    std::string error;
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear heroic --role tank --spec protection --request-id one",first,error));
+    ASSERT_TRUE(ParsePaladin("--spec protection --role tank --gear heroic --level 80 --format json --request-id two",second,error));
+    EXPECT_EQ(first.Payload(9,42),second.Payload(9,42));
+    EXPECT_NE(first.Payload(9,42),second.Payload(9,43));
+    EXPECT_NE(first.Payload(9,42),second.Payload(10,42));
+    second.Equipment = Gear::Normal;
+    EXPECT_NE(first.Payload(9,42),second.Payload(9,42));
+    second = first;
+    second.Level = 70;
+    EXPECT_NE(first.Payload(9,42),second.Payload(9,42));
+}
+
+TEST(FFPreparationPolicy, OnlyPendingJobsCanBeCancelled)
+{
+    EXPECT_TRUE(CanCancel("queued"));
+    EXPECT_TRUE(CanCancel("reserved"));
+    for (auto const* state : {"applying","completed","failed","cancelled","unknown"})
+        EXPECT_FALSE(CanCancel(state)) << state;
+}
+
+TEST(FFPreparationPolicy, RefusesDownLevelAndAllowsEqualLevelRegear)
+{
+    EXPECT_TRUE(CanAdvance(1,60));
+    EXPECT_TRUE(CanAdvance(80,80));
+    EXPECT_FALSE(CanAdvance(80,70));
+}
+
+TEST(FFPreparationPolicy, DruidCatAndBearHaveDistinctRoleAndTemplate)
+{
+    Request cat,bear;
+    std::string error;
+    ASSERT_TRUE(Parse("Druid --level 80 --gear pre-raid --role dd --spec cat",11,false,cat,error));
+    ASSERT_TRUE(Parse("Druid --level 80 --gear pre-raid --role tank --spec bear",11,false,bear,error));
+    EXPECT_NE(cat.Specialization->Template,bear.Specialization->Template);
+    EXPECT_NE(cat.Specialization->Legacy,bear.Specialization->Legacy);
+    EXPECT_FALSE(Parse("Druid --level 80 --gear normal --role tank --spec cat",11,false,cat,error));
+}
+
+TEST(FFPreparationPolicy, DeathKnightProfilesKeepWrathRoleChoicesExplicit)
+{
+    Request request;
+    std::string error;
+    ASSERT_TRUE(Parse("DK --level 80 --gear normal --role tank --spec blood",6,false,request,error));
+    EXPECT_EQ(request.Specialization->Template,0);
+    ASSERT_TRUE(Parse("DK --level 80 --gear normal --role dd --spec frost",6,false,request,error));
+    EXPECT_TRUE(request.Specialization->DualWield);
+    EXPECT_FALSE(Parse("DK --level 80 --gear normal --role heal --spec blood",6,false,request,error));
+}
+
+TEST(FFPreparationPolicy, AuxiliaryRelicsAreVersionedAndSpecSpecific)
+{
+    Request holy,protection,cat,bear;
+    std::string error;
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear normal --role heal --spec holy",holy,error));
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear normal --role tank --spec protection",protection,error));
+    EXPECT_TRUE(RelicAllowed(*holy.Specialization,40705));
+    EXPECT_FALSE(RelicAllowed(*holy.Specialization,40707));
+    EXPECT_TRUE(RelicAllowed(*protection.Specialization,40707));
+    EXPECT_FALSE(RelicAllowed(*protection.Specialization,40705));
+    ASSERT_TRUE(Parse("Druid --level 80 --gear normal --role dd --spec cat",11,false,cat,error));
+    ASSERT_TRUE(Parse("Druid --level 80 --gear normal --role tank --spec bear",11,false,bear,error));
+    EXPECT_TRUE(RelicAllowed(*cat.Specialization,40713));
+    EXPECT_FALSE(RelicAllowed(*bear.Specialization,40713));
+    EXPECT_TRUE(RelicAllowed(*bear.Specialization,33509));
+}
+
+TEST(FFPreparationPolicy, BearNeverReceivesParryBlockOrDefensePriority)
+{
+    Request bear,paladin,deathKnight;
+    std::string error;
+    ASSERT_TRUE(Parse("Bear --level 80 --gear normal --role tank --spec bear",11,false,bear,error));
+    EXPECT_FALSE(ValuesDefense(*bear.Specialization));
+    EXPECT_FALSE(ValuesParry(*bear.Specialization));
+    EXPECT_FALSE(UsesShield(*bear.Specialization));
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear normal --role tank --spec protection",paladin,error));
+    EXPECT_TRUE(ValuesDefense(*paladin.Specialization));
+    EXPECT_TRUE(ValuesParry(*paladin.Specialization));
+    EXPECT_TRUE(UsesShield(*paladin.Specialization));
+    ASSERT_TRUE(Parse("DK --level 80 --gear normal --role tank --spec blood",6,false,deathKnight,error));
+    EXPECT_TRUE(ValuesDefense(*deathKnight.Specialization));
+    EXPECT_TRUE(ValuesParry(*deathKnight.Specialization));
+    EXPECT_FALSE(UsesShield(*deathKnight.Specialization));
+}
+
+TEST(FFPreparationPolicy, DurableBlueprintPreservesExactQueuedPlanAndPolicy)
+{
+    Blueprint before;
+    before.ItemCap = 264;
+    before.SourceMask = Normal|Heroic|Craft|Vendor;
+    before.SkipDeathKnightIntro = true;
+    before.Gems = true;
+    before.Enchants = true;
+    before.EnchantRankCap = 450;
+    before.GemQuality = 4;
+    before.GemItemLevel = 80;
+    before.EnemyLevel = 83;
+    before.HitTarget = 263;
+    before.ExpertiseTarget = 214;
+    before.DefenseTarget = 689;
+    before.ActualHit = 270;
+    before.ActualExpertise = 210;
+    before.ActualDefense = 700;
+    before.Talents = {{10,0},{10,1},{20,0}};
+    before.Equipment = {{0,44444,Heroic},{15,55555,Vendor|AuxiliaryRelic}};
+    before.Enhancements = {{0,2,1234,39996},{15,0,3789,0}};
+    before.Fingerprint = UINT64_MAX;
+    Blueprint after;
+    ASSERT_TRUE(DecodeBlueprint(EncodeBlueprint(before),after));
+    EXPECT_EQ(after.ItemCap,264);
+    EXPECT_EQ(after.SourceMask,before.SourceMask);
+    EXPECT_EQ(after.Fingerprint,UINT64_MAX);
+    EXPECT_FALSE(after.Riding);
+    EXPECT_TRUE(after.SkipDeathKnightIntro);
+    EXPECT_TRUE(after.Gems);
+    EXPECT_TRUE(after.Enchants);
+    EXPECT_EQ(after.EnchantRankCap,450);
+    EXPECT_EQ(after.GemQuality,4);
+    EXPECT_EQ(after.GemItemLevel,80);
+    EXPECT_EQ(after.EnemyLevel,83);
+    EXPECT_EQ(after.HitTarget,263);
+    EXPECT_EQ(after.ActualExpertise,210);
+    ASSERT_EQ(after.Enhancements.size(),2);
+    EXPECT_EQ(after.Enhancements[0].Gem,39996);
+    EXPECT_EQ(after.Enhancements[1].Enchantment,3789);
+    ASSERT_EQ(after.Talents.size(),3);
+    EXPECT_EQ(after.Talents[1].Id,10);
+    EXPECT_EQ(after.Talents[1].Rank,1);
+    ASSERT_EQ(after.Equipment.size(),2);
+    EXPECT_EQ(after.Equipment[1].Slot,15);
+    EXPECT_EQ(after.Equipment[1].Entry,55555);
+    EXPECT_EQ(after.Equipment[1].Source,Vendor|AuxiliaryRelic);
+}
+
+TEST(FFPreparationPolicy, RejectsCorruptBlueprintWithoutPartialApplication)
+{
+    for (auto const* text : {"", "9 264 31 0 0 0 0 0", "1 -1 31 0 0 0 0 0", "1 264 31 0 0 1 1 5 0 0", "1 264 31 0 0 0 2 0 1 1 0 2 1 0", "1 264 31 0 0 0 1 3 1 1 0", "1 264 31 0 0 0 0 0 extra"})
+    {
+        Blueprint decoded;
+        EXPECT_FALSE(DecodeBlueprint(text,decoded)) << text;
+    }
+}
+
+TEST(FFPreparationPolicy, ReadsVersionOneJobsWithoutInventingEnhancements)
+{
+    Blueprint plan;
+    ASSERT_TRUE(DecodeBlueprint("1 264 31 0 0 1 10 0 1 0 44444 2 12345",plan));
+    EXPECT_EQ(plan.Version,1);
+    EXPECT_FALSE(plan.Gems);
+    EXPECT_FALSE(plan.Enchants);
+    EXPECT_FALSE(plan.OptimizeStats);
+    EXPECT_TRUE(plan.Enhancements.empty());
+    EXPECT_EQ(plan.Fingerprint,12345);
+}
+
+TEST(FFPreparationPolicy, RaidDefenseTargetsScaleWithCharacterLevel)
+{
+    Request request;
+    std::string error;
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear pre-raid --role tank --spec protection",request,error));
+    EXPECT_DOUBLE_EQ(EncounterGoals(60,3,*request.Specialization).DefenseSkill,440);
+    EXPECT_DOUBLE_EQ(EncounterGoals(70,3,*request.Specialization).DefenseSkill,490);
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,3,*request.Specialization).DefenseSkill,540);
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,2,*request.Specialization).DefenseSkill,535);
+}
+
+TEST(FFPreparationPolicy, SpellMeleeAndHealingEncounterGoalsDiffer)
+{
+    Request caster,melee,healer;
+    std::string error;
+    ASSERT_TRUE(Parse("Mage --level 80 --gear normal --role dd --spec fire",8,false,caster,error));
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear pre-raid --role dd --spec retribution",melee,error));
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear heroic --role heal --spec holy",healer,error));
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,3,*caster.Specialization).HitPercent,17);
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,2,*caster.Specialization).HitPercent,6);
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,3,*melee.Specialization).HitPercent,8);
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,2,*melee.Specialization).HitPercent,6);
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,3,*melee.Specialization).Expertise,26);
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,3,*caster.Specialization).Expertise,0);
+    EXPECT_DOUBLE_EQ(EncounterGoals(80,3,*healer.Specialization).HitPercent,0);
+}
+
+TEST(FFPreparationPolicy, BearGoalsNeverInventAParryOrDefenseCap)
+{
+    Request bear;
+    std::string error;
+    ASSERT_TRUE(Parse("Bear --level 80 --gear pre-raid --role tank --spec bear",11,false,bear,error));
+    auto const goals = EncounterGoals(80,3,*bear.Specialization);
+    EXPECT_EQ(goals.EnemyLevel,83);
+    EXPECT_DOUBLE_EQ(goals.DefenseSkill,0);
+    EXPECT_DOUBLE_EQ(goals.Expertise,26);
+}
+
+TEST(FFPreparationPolicy, MetaRequiresActualColorsAndSupportsPrismaticCounts)
+{
+    std::vector<MetaRule> const chaotic = {{4,5,0,2}};
+    EXPECT_FALSE(MetaFits({1,3,2,1},chaotic));
+    EXPECT_TRUE(MetaFits({1,3,2,2},chaotic));
+    std::vector<MetaRule> const relative = {{2,3,4,0}};
+    EXPECT_TRUE(MetaFits({1,3,0,2},relative));
+    EXPECT_FALSE(MetaFits({1,2,0,2},relative));
+    EXPECT_FALSE(MetaFits({1,3,0,2},{{5,5,0,1}}));
+    EXPECT_FALSE(MetaFits({1,3,0,2},{{2,9,0,1}}));
+}

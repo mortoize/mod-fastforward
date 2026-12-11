@@ -1,7 +1,14 @@
 #include "FFClassHandler.h"
+#include "DBCStores.h"
+#include "QuestDef.h"
+#include "SpellMgr.h"
 
 void FFClassHandler::LearnSkills(Player* p)
 {
+    // Utility progression is opt-in. Preparing combat spells must not silently
+    // unlock all riding tiers or a second specialization for a human character.
+    if (utilityProgression)
+    {
     // Teach Riding
     if (level >= 20) {
         p->learnSpell(33388);
@@ -19,10 +26,6 @@ void FFClassHandler::LearnSkills(Player* p)
         p->learnSpell(54197);
     }
 
-    // Dual Spec
-    if (level >= 40) {
-        p->CastSpell(p, 63624, p->GetGUID());   // Second Talent Specialization
-        p->CastSpell(p, 63680, p->GetGUID());   // Talent Switching
     }
 
     // Weapons & Armor
@@ -32,15 +35,25 @@ void FFClassHandler::LearnSkills(Player* p)
     p->UpdateSkillsToMaxSkillsForLevel();
 }
 
-bool FFClassHandler::TryCompleteNewQuest(Player* player, uint32 questId) {
-    if (player->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+bool FFClassHandler::LearnClassQuestRewards(Player* player, uint32 questId) {
+    auto const* quest = sObjectMgr->GetQuestTemplate(questId);
+    if (!quest)
+        return false;
+    // Preparation needs class abilities, not quest rewards. RewardQuest performs
+    // its own SaveToDB and can send mail in a separate transaction. Teach only
+    // explicit LEARN_SPELL rewards and preserve quest/rep/gold state.
+    bool learned = false;
+    for (uint32 spellId : {quest->GetRewSpell(),uint32(std::max(quest->GetRewSpellCast(),0))})
     {
-        player->AddQuest(sObjectMgr->GetQuestTemplate(questId), nullptr);
-        player->CompleteQuest(questId);
-        player->RewardQuest(sObjectMgr->GetQuestTemplate(questId), 0, player, false);
-        return true;
+        if (auto const* spell = sSpellMgr->GetSpellInfo(spellId))
+            for (auto const& effect : spell->GetEffects())
+                if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell)
+                {
+                    player->learnSpell(effect.TriggerSpell);
+                    learned = true;
+                }
     }
-    return false;
+    return learned;
 }
 
 void FFClassHandler::LearnForLevel(Player* p, const std::unordered_map<uint8, std::vector<uint32>>& spellMap) {
@@ -49,6 +62,9 @@ void FFClassHandler::LearnForLevel(Player* p, const std::unordered_map<uint8, st
         if (spellMap.contains(l)) {
             std::vector<uint32> spellsAtLevel = spellMap.at(l);
             for (uint32 spell : spellsAtLevel) {
+                uint32 const firstRank = sSpellMgr->GetFirstSpellInChain(spell);
+                if ((GetTalentSpellCost(firstRank) || sSpellMgr->IsAdditionalTalentSpell(firstRank)) && !p->HasSpell(firstRank))
+                    continue;
                 p->learnSpell(spell);
             }
         }

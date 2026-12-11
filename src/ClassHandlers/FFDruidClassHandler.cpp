@@ -123,7 +123,7 @@ void FFDruidClassHandler::HandleClassFeatures(Player* p)
 
     for (uint32 questId : druidQuests)
     {
-        TryCompleteNewQuest(p, questId);
+        LearnClassQuestRewards(p, questId);
     }
 
     // Ensure druids actually have Teleport: Moonglade

@@ -1,17 +1,149 @@
-name: core-build
+name: Playerbots companion build
+
 on:
   push:
-    branches:
-      - 'master'
-      - 'main'
-  pull_request:
-    branches:
-      - 'master'
-      - 'main'
+    branches: [master, main, feature/test-character-profiles]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fastforward-playerbots-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    uses: azerothcore/reusable-workflows/.github/workflows/core_build_modules.yml@main
-    with:
-      module_repo: ${{ github.event.repository.name }}
+    name: Pinned Playerbots core and module tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+
+    steps:
+      - name: Checkout the exact FastForward candidate
+        uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Validate immutable companion pins
+        id: dependencies
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          lock = json.loads(Path('candidate/ci/sources.lock.json').read_text())
+          expected = {
+              'core': 'mortoize/azerothcore-wotlk',
+              'playerbots': 'mortoize/mod-playerbots',
+              'dungeon_master': 'mortoize/mod-dungeon-master',
+              'character_services': 'mortoize/mod-character-services',
+          }
+          if set(lock) != set(expected):
+              raise SystemExit('Companion lock must contain the complete tested dependency set.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for name, repository in expected.items():
+                  entry = lock[name]
+                  if entry.get('repository') != repository or not re.fullmatch(r'[0-9a-f]{40}', entry.get('commit', '')):
+                      raise SystemExit(f'Invalid immutable companion pin: {name}')
+                  print(f'{name}_ref={entry["commit"]}', file=output)
+          PY
+
+      - name: Checkout the companion Playerbots core
+        uses: actions/checkout@v4
+        with:
+          repository: mortoize/azerothcore-wotlk
+          ref: ${{ steps.dependencies.outputs.core_ref }}
+          path: core
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Checkout Playerbots
+        uses: actions/checkout@v4
+        with:
+          repository: mortoize/mod-playerbots
+          ref: ${{ steps.dependencies.outputs.playerbots_ref }}
+          path: core/modules/mod-playerbots
+          persist-credentials: false
+
+      - name: Checkout Dungeon Master integration
+        uses: actions/checkout@v4
+        with:
+          repository: mortoize/mod-dungeon-master
+          ref: ${{ steps.dependencies.outputs.dungeon_master_ref }}
+          path: core/modules/mod-dungeon-master
+          persist-credentials: false
+
+      - name: Checkout Character Services integration
+        uses: actions/checkout@v4
+        with:
+          repository: mortoize/mod-character-services
+          ref: ${{ steps.dependencies.outputs.character_services_ref }}
+          path: core/modules/mod-character-services
+          persist-credentials: false
+
+      - name: Add the FastForward candidate
+        run: cp -a candidate core/modules/mod-fastforward
+
+      - name: Cache compiler results
+        uses: actions/cache@v4
+        with:
+          path: ccache
+          key: ff-clang26-${{ steps.dependencies.outputs.core_ref }}-${{ github.sha }}
+          restore-keys: |
+            ff-clang26-${{ steps.dependencies.outputs.core_ref }}-
+            ff-clang26-
+
+      - name: Install ephemeral runner build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ccache clang cmake git ninja-build python3 \
+            default-libmysqlclient-dev libboost-all-dev libbz2-dev liblzma-dev \
+            libncurses-dev libreadline-dev libssl-dev libstdc++-16-dev \
+            libicu-dev libclang-rt-21-dev zlib1g-dev
+
+      - name: Configure the tested static module and GoogleTest targets
+        run: |
+          cmake -S core -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DBoost_USE_STATIC_LIBS=ON -DAPPS_BUILD=all -DTOOLS_BUILD=all \
+            -DSCRIPTS=static -DMODULES=static -DBUILD_TESTING=ON
+
+      - name: Compile the server and registered module tests
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Run integrated GoogleTests
+        env:
+          GTEST_OUTPUT: xml:${{ github.workspace }}/unit-tests.xml
+        run: ctest --test-dir build --output-on-failure --output-junit "${GITHUB_WORKSPACE}/ctest.xml"
+
+      - name: Confirm FastForward tests actually ran
+        run: |
+          python3 - <<'PY'
+          import re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          expected = set(re.findall(r'TEST\(FFPreparationPolicy,\s*(\w+)\)', Path('candidate/tests/FFPreparationPolicyTest.cpp').read_text()))
+          actual = {case.attrib['name']: case for case in ET.parse('unit-tests.xml').iter('testcase')
+                    if case.attrib.get('classname') == 'FFPreparationPolicy'}
+          if not expected or set(actual) != expected or any(case.find('skipped') is not None or case.find('failure') is not None for case in actual.values()):
+              raise SystemExit('FastForward policy tests were missing, skipped or failed.')
+          print(f'{len(expected)} FastForward policy tests executed successfully in the integrated target.')
+          PY
+
+      - name: Upload source pins and test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fastforward-playerbots-test-evidence
+          path: |
+            candidate/ci/sources.lock.json
+            ctest.xml
+            unit-tests.xml
+            build/Testing/Temporary/LastTest.log
+          retention-days: 14

@@ -154,6 +154,6 @@ void FFWarlockClassHandler::HandleClassFeatures(Player* p)
 
     for (uint32 questId : warlockQuests)
     {
-        TryCompleteNewQuest(p, questId);
+        LearnClassQuestRewards(p, questId);
     }
 }

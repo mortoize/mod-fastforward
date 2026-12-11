@@ -141,6 +141,6 @@ void FFPaladinClassHandler::HandleClassFeatures(Player* p) {
 
     for (uint32 questId : paladinQuests)
     {
-        TryCompleteNewQuest(p, questId);
+        LearnClassQuestRewards(p, questId);
     }
 }

@@ -203,6 +203,6 @@ void FFShamanClassHandler::HandleClassFeatures(Player* p)
 
     for (uint32 questId : shamanQuests)
     {
-        TryCompleteNewQuest(p, questId);
+        LearnClassQuestRewards(p, questId);
     }
 }

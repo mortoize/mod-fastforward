@@ -2,7 +2,6 @@
 
 const std::unordered_map<uint8, std::vector<uint32>> FF_DK_SPELLS =
 {
-    { 40, { 70164 } },
     { 55, { 53343, 53341 } },
     { 56, { 49998, 46584, 50842 } },
     { 57, { 48263, 47528, 54447, 53342 } },
@@ -18,8 +17,8 @@ const std::unordered_map<uint8, std::vector<uint32>> FF_DK_SPELLS =
     { 67, { 56815, 49936, 49903, 51423 } },
     { 68, { 48707, 49893 } },
     { 69, { 49928 } },
-    { 70, { 53344, 48265, 62158, 45463, 49919 } },
-    { 72, { 61999, 49940 } },
+    { 70, { 53344, 48265, 45463, 49919 } },
+    { 72, { 61999, 49940, 62158, 70164 } },
     { 73, { 49937, 49904, 51424 } },
     { 74, { 49929 } },
     { 75, { 47568, 57623, 49923, 49920 } },
@@ -55,7 +54,6 @@ void FFDeathKnightClassHandler::HandleClassFeatures(Player* p)
     if (level >= 58) {
         // DK Start Skip
         // The following is an abridged version of the "DK Start Skip" Mod
-        p->AddItem(6948, true); //Hearthstone
         int STARTER_QUESTS[33] = { 12593, 12619, 12842, 12848, 12636, 12641, 12657, 12678, 12679, 12680, 12687, 12698, 12701, 12706, 12716, 12719, 12720, 12722, 12724, 12725, 12727, 12733, -1, 12751, 12754, 12755, 12756, 12757, 12779, 12801, 13165, 13166 };
         int specialSurpriseQuestId = -1;
         switch (p->getRace())
@@ -97,15 +95,14 @@ void FFDeathKnightClassHandler::HandleClassFeatures(Player* p)
 
         for (int questId : STARTER_QUESTS)
         {
-            TryCompleteNewQuest(p, questId);
+            LearnClassQuestRewards(p, questId);
+            // Dirty only: RewardQuest would independently save the character and
+            // mail rewards. The caller owns the single preparation transaction.
+            p->RemoveActiveQuest(questId,false);
+            p->SetRewardedQuest(questId);
         }
-
-        p->AddItem(38664, true); //Sky Darkener's Shroud of the Unholy
-        p->AddItem(39322, true); //Shroud of the North Wind
-
-        // Reset DK to Dalaran, otherwise they get stuck in the Ebon Hold instance
-        WorldLocation dalLoc = WorldLocation(571, 5841.65f, 642.086f, 647.512f, 3.83756f); // Dalaran
-        p->TeleportTo(571, 5814.0547f, 448.982f, 658.7519f, 0.0f); // Krasus' Landing
-        p->SetHomebind(dalLoc, 4395);
+        p->RecalculateQuestRewardTalentPoints();
+        // The caller records a safe capital position in its transaction and
+        // teleports only after commit. No homebind mutation or bonus gear here.
     }
 }
