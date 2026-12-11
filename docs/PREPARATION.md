@@ -6,6 +6,10 @@ for a new character's first login. It does not call PlayerbotFactory.Randomize
 on human characters. Playerbots' configured PvE talent template data is reused,
 with normal core class, tier, prerequisite and talent-point checks.
 
+`Playerbots.Enabled=1` and the normal Playerbots talent configuration must be
+loaded. Autonomous random bots may be disabled separately; disabling the whole
+Playerbots module also skips the talent templates required by preparation.
+
 ## Commands
 
 ```text
