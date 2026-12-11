@@ -20,8 +20,9 @@ and can also be dispatched manually. It uses Ubuntu26.04, Clang, static modules,
 `BUILD_TESTING=ON`, and the same CMake/CTest targets as the local integrated
 Docker build. Package installation affects only the ephemeral GitHub runner.
 It builds the server and all registered tests, runs CTest, and checks the actual
-GoogleTest XML to ensure every FastForward policy case executed without a skip
-or failure. Source pins and test reports are retained as artifacts. A missing
+GoogleTest XML to require every expected FastForward case exactly once, with
+`status=run`, `result=completed` and no skip, failure or error node. Source pins
+and test reports are retained as artifacts. A missing
 or unpublished dependency commit fails the checkout; it does not fall back to
 a branch or a different core.
 

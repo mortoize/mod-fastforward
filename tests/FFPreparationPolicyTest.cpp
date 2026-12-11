@@ -479,6 +479,15 @@ TEST(FFPreparationPolicy, NativeCreateItemTwoProvesExplicitOutputWithoutAcceptin
     EXPECT_FALSE(HasExplicitCraftOutput(53,39919));
 }
 
+TEST(FFPreparationPolicy, ScriptedRelicSourceObeysTheSameExplicitMapAllowlist)
+{
+    EXPECT_TRUE(SourceMapAllowed({},229));
+    EXPECT_TRUE(SourceMapAllowed({229},229));
+    EXPECT_TRUE(SourceMapAllowed({33,229},229));
+    EXPECT_FALSE(SourceMapAllowed({33},229));
+    EXPECT_FALSE(SourceMapAllowed({229},33));
+}
+
 TEST(FFPreparationPolicy, NativeDualWieldTrainingAndTitanGripUseRealClassAndWeaponRestrictions)
 {
     EXPECT_FALSE(CanTrainNativeDualWield(1,19));

@@ -127,12 +127,17 @@ jobs:
         run: |
           python3 - <<'PY'
           import re, xml.etree.ElementTree as ET
+          from collections import Counter
           from pathlib import Path
-          expected = set(re.findall(r'TEST\(FFPreparationPolicy,\s*(\w+)\)', Path('candidate/tests/FFPreparationPolicyTest.cpp').read_text()))
-          actual = {case.attrib['name']: case for case in ET.parse('unit-tests.xml').iter('testcase')
-                    if case.attrib.get('classname') == 'FFPreparationPolicy'}
-          if not expected or set(actual) != expected or any(case.find('skipped') is not None or case.find('failure') is not None for case in actual.values()):
-              raise SystemExit('FastForward policy tests were missing, skipped or failed.')
+          expected = re.findall(r'TEST\(FFPreparationPolicy,\s*(\w+)\)', Path('candidate/tests/FFPreparationPolicyTest.cpp').read_text())
+          actual = [case for case in ET.parse('unit-tests.xml').iter('testcase')
+                    if case.attrib.get('classname') == 'FFPreparationPolicy']
+          if not expected or len(expected) != len(set(expected)) or Counter(case.attrib.get('name') for case in actual) != Counter(expected):
+              raise SystemExit('FastForward policy test names or exact multiplicities did not match.')
+          for case in actual:
+              if (case.attrib.get('status') != 'run' or case.attrib.get('result') != 'completed'
+                      or any(case.find(tag) is not None for tag in ('skipped', 'failure', 'error'))):
+                  raise SystemExit(f'FastForward policy test did not execute successfully: {case.attrib["name"]}')
           print(f'{len(expected)} FastForward policy tests executed successfully in the integrated target.')
           PY
 

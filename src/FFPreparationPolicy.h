@@ -272,6 +272,11 @@ inline bool HasExplicitCraftOutput(uint32_t effect, uint32_t item)
     return item && (effect == 24 || effect == 157);
 }
 
+inline bool SourceMapAllowed(std::unordered_set<uint32_t> const& allowedMaps, uint32_t map)
+{
+    return allowedMaps.empty() || allowedMaps.contains(map);
+}
+
 inline bool CanTrainNativeDualWield(uint8_t classId, uint8_t level)
 {
     return ((classId == 1 || classId == 3) && level >= 20) || (classId == 4 && level >= 10)

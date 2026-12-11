@@ -342,8 +342,8 @@ void LoadSources()
                 continue;
             bool const heroic = fields[2].Get<uint8>() != 0;
             uint8 const spawnMask = fields[3].Get<uint8>();
-            bool const allowNormal = NormalMaps[map->Expansion()].empty() || NormalMaps[map->Expansion()].contains(map->MapID);
-            bool const allowHeroic = HeroicMaps[map->Expansion()].empty() || HeroicMaps[map->Expansion()].contains(map->MapID);
+            bool const allowNormal = SourceMapAllowed(NormalMaps[map->Expansion()],map->MapID);
+            bool const allowHeroic = SourceMapAllowed(HeroicMaps[map->Expansion()],map->MapID);
             std::unordered_set<uint32> visited;
             if ((heroic && allowHeroic) || (!heroic && (spawnMask & 1) && allowNormal))
                 ExpandLoot(fields[0].Get<uint32>(), creatures, references, uint8(map->Expansion()), heroic ? Heroic : Normal, 1, visited);
@@ -373,7 +373,7 @@ void LoadSources()
                 continue;
             bool const heroic = encounter->difficulty == 1;
             auto const& maps = heroic ? HeroicMaps[map->Expansion()] : NormalMaps[map->Expansion()];
-            if (!maps.empty() && !maps.contains(map->MapID))
+            if (!SourceMapAllowed(maps,map->MapID))
                 continue;
             if (heroic && creature->DifficultyEntry[0])
                 creature = sObjectMgr->GetCreatureTemplate(creature->DifficultyEntry[0]);
@@ -392,8 +392,8 @@ void LoadSources()
                 continue;
             std::unordered_set<uint32> visited;
             uint8 const spawnMask = fields[2].Get<uint8>();
-            bool const allowNormal = NormalMaps[map->Expansion()].empty() || NormalMaps[map->Expansion()].contains(map->MapID);
-            bool const allowHeroic = HeroicMaps[map->Expansion()].empty() || HeroicMaps[map->Expansion()].contains(map->MapID);
+            bool const allowNormal = SourceMapAllowed(NormalMaps[map->Expansion()],map->MapID);
+            bool const allowHeroic = SourceMapAllowed(HeroicMaps[map->Expansion()],map->MapID);
             if ((spawnMask & 1) && allowNormal)
                 ExpandLoot(fields[0].Get<uint32>(), objects, references, uint8(map->Expansion()), Normal, 1, visited);
             bool const nativeHeroic = GetMapDifficultyData(map->MapID,DUNGEON_DIFFICULTY_HEROIC) != nullptr;
@@ -441,6 +441,7 @@ void LoadSources()
     auto const* relicBoss = sObjectMgr->GetCreatureTemplate(16080);
     uint32 const relicScript = sObjectMgr->GetScriptId("boss_mor_grayhoof");
     if (relicMap && relicMap->IsNonRaidDungeon() && relicMap->Expansion() == 0
+        && SourceMapAllowed(NormalMaps[0],229)
         && relicBoss && relicScript && relicBoss->ScriptID == relicScript)
     {
         std::unordered_set<uint32> visited;
