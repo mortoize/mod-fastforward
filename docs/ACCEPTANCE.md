@@ -2,18 +2,26 @@
 
 Validation used an isolated local Playerbots test server with the matching
 3.3.5a world database, DBC and server map data. Runtime results below refer to
-the integrated image 10 and 11 source snapshots, as identified below. SOAP,
+the integrated image 10/11 scenarios and image-16 post-fix audits, as identified below. SOAP,
 GM-chat and native world-socket automation exercised authenticated sessions;
 these results are separate from pure policy tests and source inspection.
 The dependency revisions for fork CI are recorded
 in [ci/sources.lock.json](../ci/sources.lock.json).
+
+The later signed-loot-reference correction was included in integrated build 16:
+11,664 executed cases across 122 suites, with 6,185 passes and 5,479 upstream
+data-dependent skips, plus one disabled upstream case not run. All 142 focused
+candidate cases passed, including all 36 FastForward policy cases. Both live
+profile-matrix audits after that correction also passed 248/248 in the native console.
 
 No Monster production deployment was performed during this validation.
 
 ## Profile matrix
 
 Both read-only audits completed the full matrix of 31 specializations, with eight
-supported level/gear combinations per specialization on image 10. Level 60 heroic
+supported level/gear combinations per specialization on image 10 and again on
+image 16 after the signed-reference correction. The latest native-console results
+are below; both commands reported that no characters changed. Level 60 heroic
 remains explicitly unsupported.
 
 | Audit | Complete valid plans | Plans with a reported stat-cap shortfall |
@@ -84,9 +92,17 @@ rather than reinterpreting the placeholder Item5 as direct loot; zero retains
 direct-item meaning. `SignedLootReferenceMagnitudePreservesReferenceRoutingAndHandlesIntegerMinimum`
 also checks the full signed-integer boundaries. Its UndefinedBehaviorSanitizer
 run passed; private negative controls detected both the old negative-to-zero
-fallback and unsafe 32-bit negation of the minimum value. The final integrated
-build and both live profile audits after this correction are separate gates;
-the earlier 248/248 results above are not relabeled as post-fix measurements.
+fallback and unsafe 32-bit negation of the minimum value. Integrated build 16
+also passed this test and the complete 36-case FastForward suite. Its two native
+profile audits independently repeated the earlier 248/248 results, with the same
+114 base and 109 enhanced stat-cap shortfalls.
+
+Read-only database verification confirmed the original signed row
+`Entry31311 / Item5 / Reference-34377` remained present. Startup loaded 16,560
+source-catalog items, 392 crafted gems and 309 enchantment keys. The earlier
+`Incorrect value '-34377'` diagnostic was absent from the complete native world
+log, including startup, both audits and native shutdown; no data correction was
+used to conceal the signed-reference read defect.
 
 The changed runtime C++ translation units passed syntax checks. The changed
 source, policy and test files passed the core C++ codestyle checker. Both additive
