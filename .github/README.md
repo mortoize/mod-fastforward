@@ -23,6 +23,9 @@ source profiles, configuration, migration, SOAP examples, preservation and
 validation. `ff profiles audit` checks all 248 allowed plans against loaded
 server data without modifying characters.
 
+The [acceptance report](../docs/ACCEPTANCE.md) records 248/248 base and enhanced
+plans, real save/relog and rollback results, and the explicit stat-cap limits.
+
 The [fork CI guide](../docs/CI.md) explains the pinned Playerbots companion build
 and the separate database/client validation gates.
 

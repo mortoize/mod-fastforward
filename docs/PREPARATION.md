@@ -260,6 +260,10 @@ new endpoint, account or listener.
 
 ## Validation
 
+See [ACCEPTANCE.md](ACCEPTANCE.md) for the measured full profile audits, real
+save/relog and transaction-rollback results, stat-cap counts and validation
+boundaries.
+
 `FFPreparationPolicy.*` covers strict parsing, all supported level boundaries,
 invalid Vanilla heroic, distinct loot source modes, class/role/spec mismatch,
 Holy alias, Druid and DK profiles, idempotent payload identity and cancellation.
@@ -269,11 +273,12 @@ commit-ACK precedence over a failed diagnostic read or stale completed marker.
 the actual loaded world database and DBC data without changing any character.
 `ff profiles audit enhanced` additionally forces both optional packages on for
 that read-only audit and reports stat-cap shortfalls separately from invalid plans.
-These tests run through the core's existing GoogleTest target. Integration must
-also validate actual database/DBC templates and all profile loadouts, offline
-login, same-key retry/conflict, original item GUID preservation, full bags,
-second spec preservation and transaction failure. Production deployment is a
-separate coordinated step; this implementation does not modify a live stack.
+The policy tests run through the core's existing GoogleTest target; the audits
+run against the live isolated server's loaded database/DBC data. Keep regression
+coverage for offline login, retry/conflict, original item GUIDs, full inventory/mail
+behavior, inactive-specialization preservation and transaction failure. The
+acceptance report lists the cases actually exercised. Production deployment is
+a separate coordinated step; this implementation does not modify a live stack.
 
 Talent data attribution: configured `Playerbots.PremadeSpec*` from
 [mod-playerbots](https://github.com/mod-playerbots/mod-playerbots), GPL-2.0-or-later.

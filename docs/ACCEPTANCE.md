@@ -1,0 +1,95 @@
+# FastForward acceptance results
+
+Validation used an isolated local Playerbots test server with the matching
+3.3.5a world database, DBC and server map data. Runtime results below refer to
+the integrated image 10 source snapshot. SOAP, GM-chat and native world-socket
+automation exercised authenticated sessions; these results are separate from pure policy
+tests and source inspection. The dependency revisions for fork CI are recorded
+in [ci/sources.lock.json](../ci/sources.lock.json).
+
+No Monster production deployment was performed during this validation.
+
+## Profile matrix
+
+Both read-only audits completed the full matrix of 31 specializations, with eight
+supported level/gear combinations per specialization. Level 60 heroic remains
+explicitly unsupported.
+
+| Audit | Complete valid plans | Plans with a reported stat-cap shortfall |
+| --- | ---: | ---: |
+| Base: gems and enchants disabled | 248/248 | 114 |
+| Enhanced: gems and enchants forced on | 248/248 | 109 |
+
+These are complete source/DBC equipment and talent plans. They are **not a claim
+that every plan meets every encounter stat cap**. `RequireStatCaps` defaults to 0;
+the plan/status output reports the actual hit, expertise and defense shortfalls.
+Enabling that option rejects a plan whose permitted source pool cannot meet its
+targets. The normal/heroic/pre-raid source restrictions and item ceilings were
+retained throughout the fixes.
+
+The audit commands do not change characters:
+
+```text
+ff profiles audit
+ff profiles audit enhanced
+```
+
+## Observed runtime behavior
+
+| Scenario | Observed result |
+| --- | --- |
+| GM-chat Warrior Fury, level 80 ICC preparation | Completed with 71 talent points and 20 item-journal records. The native protocol connection remained open. |
+| Normal-account Paladin queued while offline | The durable job applied after a native login and completed as Protection at level 80. |
+| Paladin Protection to Holy at level 80 | Active talent/gear role changed, with 71 points allocated. Native logout, login and save-all preserved the exact saved item GUIDs and talent rows. |
+| Same request ID and payload retried | Returned the existing job without a second preparation. |
+| Numeric-leading request key `1-second` | Resolved the intended request, independently of numeric job ID 1. |
+| Gemmed and enchanted preparation | All 31 expected gem/enchantment IDs matched the saved database values; the selected meta aura 55380 was active in the native session. |
+| Character transaction rejected by a deliberate mail-ID collision | The async commit reported failure and the job failed. Pre/post character progression, item GUIDs/enchantments, talent rows and mailbox contents matched exactly. No partial preparation or preservation mail escaped the rollback. The temporary collision fixture was removed. |
+| Earlier native equipment-validation failure | The rejected Warrior loadout disconnected without saving; level, item journal and mailbox remained unchanged. This failure exposed the missing native Dual Wield training and was corrected before the successful Warrior case above. |
+| New Death Knight first-login reservation | Matched the new Frost character and completed at 80 with 71 points and 29 journal records. With `SkipDeathKnightIntro=1`, 33 starter quests were rewarded in the saved state. A native far-teleport acknowledgement confirmed arrival in Stormwind, map 0. |
+
+The collision test exercised a real failed character/item/mail transaction,
+including the post-failure disconnect path. It supplements the successful-save
+and relog tests; it is not merely a simulated boolean failure.
+
+## Automated and source checks
+
+All 34 FastForward policy tests passed through the existing GoogleTest setup.
+The suite covers strict requests and retry identity, class/spec selection,
+complete frozen-blueprint fields, commit acknowledgement precedence, scoped
+automatic-reward suppression, map allow/deny rules, native talent prerequisites,
+explicit crafting outputs and weapon capabilities. Targeted mutation controls
+confirmed that dropping spec identity or rating fields, or allowing automatic
+rewards during mutation, is detected by the strengthened assertions.
+
+The changed runtime C++ translation units passed syntax checks. The module's
+existing C++ codestyle check, both additive SQL migrations' core SQL codestyle
+checks, and Git whitespace checks passed.
+
+The fork CI XML verifier accepted genuine successful results and rejected
+`status=notrun/result=suppressed`, duplicated test entries and missing test
+entries. It requires exact name multiplicities, actual execution/completion,
+and absence of skipped/failure/error nodes. This validates the verifier; it does
+not claim a hosted GitHub build ran before publication.
+
+The companion core's targeted mail-veto tests also passed 9/9 on revision
+`986256d142a1a8f6a3fd99b6693a58471ba541f1`. The transaction tracing and scope
+boundaries are documented in [MUTATION-AUDIT.md](MUTATION-AUDIT.md).
+
+The maintainer's private validation artifacts include the SOAP audit responses,
+native session results, database comparisons, GoogleTest XML and negative
+controls under `core/.git/testagent/three-modules-20261211` and this module's
+`.git/testagent/implementation-20261211`. This report contains the results rather
+than a copy of those session logs.
+
+## Acceptance boundaries
+
+The matrix validates the tested legal class/race combinations, not every
+possible race or pre-existing character state. The runtime scenarios above are
+the cases actually observed; the source contract must not be presented as
+additional unexecuted runtime tests.
+
+Native protocol and persistence checks do not replace a manual 3.3.5a HD-client
+visual and combat playthrough. That client check remains with the server owner.
+Production image publication/deployment and hosted CI execution have separate
+results; this report does not mark either complete.
