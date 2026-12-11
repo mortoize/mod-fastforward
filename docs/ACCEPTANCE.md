@@ -2,9 +2,10 @@
 
 Validation used an isolated local Playerbots test server with the matching
 3.3.5a world database, DBC and server map data. Runtime results below refer to
-the integrated image 10 source snapshot. SOAP, GM-chat and native world-socket
-automation exercised authenticated sessions; these results are separate from pure policy
-tests and source inspection. The dependency revisions for fork CI are recorded
+the integrated image 10 and 11 source snapshots, as identified below. SOAP,
+GM-chat and native world-socket automation exercised authenticated sessions;
+these results are separate from pure policy tests and source inspection.
+The dependency revisions for fork CI are recorded
 in [ci/sources.lock.json](../ci/sources.lock.json).
 
 No Monster production deployment was performed during this validation.
@@ -12,8 +13,8 @@ No Monster production deployment was performed during this validation.
 ## Profile matrix
 
 Both read-only audits completed the full matrix of 31 specializations, with eight
-supported level/gear combinations per specialization. Level 60 heroic remains
-explicitly unsupported.
+supported level/gear combinations per specialization on image 10. Level 60 heroic
+remains explicitly unsupported.
 
 | Audit | Complete valid plans | Plans with a reported stat-cap shortfall |
 | --- | ---: | ---: |
@@ -36,6 +37,8 @@ ff profiles audit enhanced
 
 ## Observed runtime behavior
 
+Scenarios used image 10 unless identified as image 11.
+
 | Scenario | Observed result |
 | --- | --- |
 | GM-chat Warrior Fury, level 80 ICC preparation | Completed with 71 talent points and 20 item-journal records. The native protocol connection remained open. |
@@ -47,6 +50,9 @@ ff profiles audit enhanced
 | Character transaction rejected by a deliberate mail-ID collision | The async commit reported failure and the job failed. Pre/post character progression, item GUIDs/enchantments, talent rows and mailbox contents matched exactly. No partial preparation or preservation mail escaped the rollback. The temporary collision fixture was removed. |
 | Earlier native equipment-validation failure | The rejected Warrior loadout disconnected without saving; level, item journal and mailbox remained unchanged. This failure exposed the missing native Dual Wield training and was corrected before the successful Warrior case above. |
 | New Death Knight first-login reservation | Matched the new Frost character and completed at 80 with 71 points and 29 journal records. With `SkipDeathKnightIntro=1`, 33 starter quests were rewarded in the saved state. A native far-teleport acknowledgement confirmed arrival in Stormwind, map 0. |
+| Managed Paladin Protection to Holy to Protection, image 11 | Both jobs completed during one continuous bot login. The live combat engine changed from `prot`, `tank assist`, `tank face` to `holy`, `healer dps`, `save mana`, then back to the Protection strategies. No bot removal or relog was needed. |
+| New Hunter first-login preparation, image 11 | Completed the level-60 normal Marksmanship profile with 51 allocated talent points and 16 equipped plan items. |
+| New Shaman first-login preparation, image 11 | Completed the level-70 heroic Restoration profile with 61 allocated talent points and 17 equipped plan items. |
 
 The collision test exercised a real failed character/item/mail transaction,
 including the post-failure disconnect path. It supplements the successful-save
@@ -58,9 +64,11 @@ All 35 FastForward policy tests passed through the existing GoogleTest setup.
 The suite covers strict requests and retry identity, class/spec selection,
 complete frozen-blueprint fields, commit acknowledgement precedence, scoped
 automatic-reward suppression, map allow/deny rules, native talent prerequisites,
-explicit crafting outputs and weapon capabilities. Targeted mutation controls
+explicit crafting outputs, weapon capabilities and managed-bot strategy refresh
+only after an acknowledged commit. Targeted mutation controls
 confirmed that dropping spec identity or rating fields, or allowing automatic
-rewards during mutation, is detected by the strengthened assertions.
+rewards during mutation, is detected by the strengthened assertions. Removing
+the strategy refresh's commit-acknowledgement gate is also detected.
 
 The changed runtime C++ translation units passed syntax checks. The module's
 existing C++ codestyle check, both additive SQL migrations' core SQL codestyle
@@ -89,10 +97,14 @@ possible race or pre-existing character state. The runtime scenarios above are
 the cases actually observed; the source contract must not be presented as
 additional unexecuted runtime tests.
 
-A later managed-bot check exposed a stale combat strategy after a saved spec
-change. The post-commit native strategy refresh has a passing policy regression;
-its rebuilt-server Paladin combat-strategy recheck is pending. Human preparation
-and the persistence results above are unaffected.
+A managed-bot check on image 10 exposed a stale combat strategy after a saved
+spec change. The post-commit native strategy refresh passed both its policy
+regression and the continuous-login Paladin recheck on image 11. The native
+`ResetStrategies()` operation rebuilds all four engines from the new talents
+and configured defaults; it discards manual strategy additions/removals as the
+stock talent-switch path does. The bot's master, group and AI object context
+remain intact. This check confirms the observed strategy selection; it does
+not substitute for a full encounter playthrough for every class/spec.
 
 Native protocol and persistence checks do not replace a manual 3.3.5a HD-client
 visual and combat playthrough. That client check remains with the server owner.

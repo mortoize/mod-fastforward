@@ -24,7 +24,9 @@ validation. `ff profiles audit` checks all 248 allowed plans against loaded
 server data without modifying characters.
 
 The [acceptance report](../docs/ACCEPTANCE.md) records 248/248 base and enhanced
-plans, real save/relog and rollback results, and the explicit stat-cap limits.
+plans, real save/relog and rollback results, first-login profiles at 60/70/80,
+and a live managed-bot Protection/Holy strategy switch. It also records the
+explicit stat-cap and manual-playtest limits.
 
 The [fork CI guide](../docs/CI.md) explains the pinned Playerbots companion build
 and the separate database/client validation gates.
