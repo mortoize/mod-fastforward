@@ -165,6 +165,23 @@ TEST(FFPreparationPolicy, PayloadMakesIdempotenceSensitiveToEveryOperationField)
     second = first;
     second.Level = 70;
     EXPECT_NE(first.Payload(9,42),second.Payload(9,42));
+    second = first;
+    second.Raid = "icc";
+    EXPECT_NE(first.Payload(9,42),second.Payload(9,42));
+
+    // Transport retry key stays identical: only the requested specialization
+    // changes. Dropping SpecName from Payload would turn this into a replay.
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear heroic --role dd --spec retribution --request-id one",second,error));
+    EXPECT_EQ(first.RequestId,second.RequestId);
+    EXPECT_EQ(first.Specialization->Class,second.Specialization->Class);
+    EXPECT_NE(first.Payload(9,42),second.Payload(9,42));
+
+    // Both classes call this tank spec "protection". Name alone cannot identify
+    // the operation if its class discriminator is lost.
+    ASSERT_TRUE(Parse("Testpal --level 80 --gear heroic --role tank --spec protection --request-id one",1,false,second,error));
+    EXPECT_EQ(first.RequestId,second.RequestId);
+    EXPECT_STREQ(first.Specialization->Name,second.Specialization->Name);
+    EXPECT_NE(first.Payload(9,42),second.Payload(9,42));
 }
 
 TEST(FFPreparationPolicy, OnlyPendingJobsCanBeCancelled)
@@ -244,9 +261,12 @@ TEST(FFPreparationPolicy, DurableBlueprintPreservesExactQueuedPlanAndPolicy)
     Blueprint before;
     before.ItemCap = 264;
     before.SourceMask = Normal|Heroic|Craft|Vendor;
+    before.Riding = true;
     before.SkipDeathKnightIntro = true;
     before.Gems = true;
     before.Enchants = true;
+    before.OptimizeStats = false;
+    before.RequireStatCaps = true;
     before.EnchantRankCap = 450;
     before.GemQuality = 4;
     before.GemItemLevel = 80;
@@ -263,29 +283,50 @@ TEST(FFPreparationPolicy, DurableBlueprintPreservesExactQueuedPlanAndPolicy)
     before.Fingerprint = UINT64_MAX;
     Blueprint after;
     ASSERT_TRUE(DecodeBlueprint(EncodeBlueprint(before),after));
+    EXPECT_EQ(after.Version,2);
     EXPECT_EQ(after.ItemCap,264);
     EXPECT_EQ(after.SourceMask,before.SourceMask);
     EXPECT_EQ(after.Fingerprint,UINT64_MAX);
-    EXPECT_FALSE(after.Riding);
+    EXPECT_TRUE(after.Riding);
     EXPECT_TRUE(after.SkipDeathKnightIntro);
     EXPECT_TRUE(after.Gems);
     EXPECT_TRUE(after.Enchants);
+    EXPECT_FALSE(after.OptimizeStats);
+    EXPECT_TRUE(after.RequireStatCaps);
     EXPECT_EQ(after.EnchantRankCap,450);
     EXPECT_EQ(after.GemQuality,4);
     EXPECT_EQ(after.GemItemLevel,80);
     EXPECT_EQ(after.EnemyLevel,83);
     EXPECT_EQ(after.HitTarget,263);
+    EXPECT_EQ(after.ExpertiseTarget,214);
+    EXPECT_EQ(after.DefenseTarget,689);
+    EXPECT_EQ(after.ActualHit,270);
     EXPECT_EQ(after.ActualExpertise,210);
+    EXPECT_EQ(after.ActualDefense,700);
     ASSERT_EQ(after.Enhancements.size(),2);
-    EXPECT_EQ(after.Enhancements[0].Gem,39996);
-    EXPECT_EQ(after.Enhancements[1].Enchantment,3789);
+    for (std::size_t index = 0; index < before.Enhancements.size(); ++index)
+    {
+        SCOPED_TRACE(index);
+        EXPECT_EQ(after.Enhancements[index].Slot,before.Enhancements[index].Slot);
+        EXPECT_EQ(after.Enhancements[index].EnchantmentSlot,before.Enhancements[index].EnchantmentSlot);
+        EXPECT_EQ(after.Enhancements[index].Enchantment,before.Enhancements[index].Enchantment);
+        EXPECT_EQ(after.Enhancements[index].Gem,before.Enhancements[index].Gem);
+    }
     ASSERT_EQ(after.Talents.size(),3);
-    EXPECT_EQ(after.Talents[1].Id,10);
-    EXPECT_EQ(after.Talents[1].Rank,1);
+    for (std::size_t index = 0; index < before.Talents.size(); ++index)
+    {
+        SCOPED_TRACE(index);
+        EXPECT_EQ(after.Talents[index].Id,before.Talents[index].Id);
+        EXPECT_EQ(after.Talents[index].Rank,before.Talents[index].Rank);
+    }
     ASSERT_EQ(after.Equipment.size(),2);
-    EXPECT_EQ(after.Equipment[1].Slot,15);
-    EXPECT_EQ(after.Equipment[1].Entry,55555);
-    EXPECT_EQ(after.Equipment[1].Source,Vendor|AuxiliaryRelic);
+    for (std::size_t index = 0; index < before.Equipment.size(); ++index)
+    {
+        SCOPED_TRACE(index);
+        EXPECT_EQ(after.Equipment[index].Slot,before.Equipment[index].Slot);
+        EXPECT_EQ(after.Equipment[index].Entry,before.Equipment[index].Entry);
+        EXPECT_EQ(after.Equipment[index].Source,before.Equipment[index].Source);
+    }
 }
 
 TEST(FFPreparationPolicy, RejectsCorruptBlueprintWithoutPartialApplication)
