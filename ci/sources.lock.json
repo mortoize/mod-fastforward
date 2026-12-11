@@ -1,18 +1,18 @@
 {
   "core": {
     "repository": "mortoize/azerothcore-wotlk",
-    "commit": "11ddc8348f7d24d9979e16b1052f121b65aeb2da"
+    "commit": "986256d142a1a8f6a3fd99b6693a58471ba541f1"
   },
   "playerbots": {
     "repository": "mortoize/mod-playerbots",
-    "commit": "e3d8128f253dcd9439685d669d76cd4c0ea454d8"
+    "commit": "2aef2d948a0d82fc90dd066b71a5ca5a7556d22b"
   },
   "dungeon_master": {
     "repository": "mortoize/mod-dungeon-master",
-    "commit": "f1c3d9437b08b193ff932ceeec6d810a511a90ce"
+    "commit": "137372ae153b31d41723b6005a4e53de63d3e7ab"
   },
   "character_services": {
     "repository": "mortoize/mod-character-services",
-    "commit": "9b1fd05feee34aec0c45dfa34673755cbfd949a2"
+    "commit": "f97f660f979c661cc505b068696a655356eeb2a7"
   }
 }
