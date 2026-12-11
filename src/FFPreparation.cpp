@@ -560,7 +560,7 @@ bool PlanTalents(Request const& request, std::vector<TalentStep>& result, std::s
             auto& current = allocated[talent->TalentID];
             while (current < allocation.Wanted && result.size() < budget && talent->RankID[current] &&
                 treePoints[talent->TalentTab] >= talent->Row * 5 &&
-                (!talent->DependsOn || allocated[talent->DependsOn] > talent->DependsOnRank))
+                TalentPrerequisiteSatisfied(talent->DependsOn && sTalentStore.LookupEntry(talent->DependsOn),allocated[talent->DependsOn],talent->DependsOnRank))
             {
                 result.push_back({talent->TalentID,current++});
                 ++treePoints[talent->TalentTab];
@@ -630,7 +630,7 @@ bool ClassEquipment(ItemTemplate const& item, Spec const& spec)
     {
         uint32 const armor = spec.Class == 1 || spec.Class == 2 || spec.Class == 6 ? ITEM_SUBCLASS_ARMOR_PLATE :
             spec.Class == 3 || spec.Class == 7 ? ITEM_SUBCLASS_ARMOR_MAIL : spec.Class == 4 || spec.Class == 11 ? ITEM_SUBCLASS_ARMOR_LEATHER : ITEM_SUBCLASS_ARMOR_CLOTH;
-        if (item.SubClass >= ITEM_SUBCLASS_ARMOR_CLOTH && item.SubClass <= ITEM_SUBCLASS_ARMOR_PLATE && item.SubClass != armor)
+        if (RequiresBodyArmorClass(item.InventoryType) && item.SubClass >= ITEM_SUBCLASS_ARMOR_CLOTH && item.SubClass <= ITEM_SUBCLASS_ARMOR_PLATE && item.SubClass != armor)
             return false;
         if (item.InventoryType == INVTYPE_RELIC)
             return (spec.Class == 2 && item.SubClass == ITEM_SUBCLASS_ARMOR_LIBRAM) || (spec.Class == 6 && item.SubClass == ITEM_SUBCLASS_ARMOR_SIGIL) || (spec.Class == 7 && item.SubClass == ITEM_SUBCLASS_ARMOR_TOTEM) || (spec.Class == 11 && item.SubClass == ITEM_SUBCLASS_ARMOR_IDOL);
@@ -661,6 +661,26 @@ bool ClassEquipment(ItemTemplate const& item, Spec const& spec)
     return true;
 }
 
+double StatWeight(uint32 type, Spec const& spec);
+
+double PassiveRatingWeight(uint32 mask, Spec const& spec)
+{
+    if (mask & ((1u << CR_CRIT_TAKEN_MELEE) | (1u << CR_CRIT_TAKEN_RANGED) | (1u << CR_CRIT_TAKEN_SPELL)))
+        return -100; // Resilience is not a PvE preparation stat.
+    CombatRating const hit = spec.Caster ? CR_HIT_SPELL : spec.Class == 3 ? CR_HIT_RANGED : CR_HIT_MELEE;
+    CombatRating const crit = spec.Caster ? CR_CRIT_SPELL : spec.Class == 3 ? CR_CRIT_RANGED : CR_CRIT_MELEE;
+    CombatRating const haste = spec.Caster ? CR_HASTE_SPELL : spec.Class == 3 ? CR_HASTE_RANGED : CR_HASTE_MELEE;
+    std::array<std::pair<CombatRating,uint32>,9> const ratings = {{{CR_DEFENSE_SKILL,ITEM_MOD_DEFENSE_SKILL_RATING},
+        {CR_DODGE,ITEM_MOD_DODGE_RATING},{CR_PARRY,ITEM_MOD_PARRY_RATING},{CR_BLOCK,ITEM_MOD_BLOCK_RATING},
+        {hit,ITEM_MOD_HIT_RATING},{crit,ITEM_MOD_CRIT_RATING},{haste,ITEM_MOD_HASTE_RATING},
+        {CR_EXPERTISE,ITEM_MOD_EXPERTISE_RATING},{CR_ARMOR_PENETRATION,ITEM_MOD_ARMOR_PENETRATION_RATING}}};
+    double weight = 0;
+    for (auto const& [rating,type] : ratings)
+        if (mask & (1u << rating))
+            weight += StatWeight(type,spec);
+    return weight;
+}
+
 double SpellScore(uint32 spellId, Spec const& spec, uint8 depth = 0)
 {
     auto const* spell = sSpellMgr->GetSpellInfo(spellId);
@@ -670,8 +690,11 @@ double SpellScore(uint32 spellId, Spec const& spec, uint8 depth = 0)
     for (auto const& effect : spell->GetEffects())
     {
         double weight = 0;
+        bool const enemyTarget = effect.TargetA.GetCheckType() == TARGET_CHECK_ENEMY || effect.TargetB.GetCheckType() == TARGET_CHECK_ENEMY;
         switch (effect.ApplyAuraName)
         {
+            case SPELL_AURA_MOD_RATING: weight = PassiveRatingWeight(uint32(effect.MiscValue),spec); break;
+            case SPELL_AURA_PERIODIC_DAMAGE: weight = OffensiveProcWeight(spec,enemyTarget); break;
             case SPELL_AURA_MOD_SKILL: weight = ValuesDefense(spec) && effect.MiscValue == SKILL_DEFENSE ? 8 : 0; break;
             case SPELL_AURA_MOD_SPELL_CRIT_CHANCE: weight = spec.Caster && spec.CombatRole != Role::Tank ? 12 : 0; break;
             case SPELL_AURA_MOD_WEAPON_CRIT_PERCENT: weight = !spec.Caster && spec.CombatRole == Role::Damage ? 12 : 0; break;
@@ -686,7 +709,8 @@ double SpellScore(uint32 spellId, Spec const& spec, uint8 depth = 0)
                 break;
             case SPELL_AURA_MOD_DAMAGE_DONE: weight = spec.Caster && (effect.MiscValue & SPELL_SCHOOL_MASK_MAGIC) ? 3.2 : 0; break;
             case SPELL_AURA_MOD_HEALING_DONE: weight = spec.CombatRole == Role::Heal ? 3.2 : 0; break;
-            case SPELL_AURA_MOD_ATTACK_POWER: case SPELL_AURA_MOD_RANGED_ATTACK_POWER: weight = !spec.Caster && spec.CombatRole == Role::Damage ? 1 : 0; break;
+            case SPELL_AURA_MOD_ATTACK_POWER: weight = spec.Class == 3 ? 0 : AttackPowerWeight(spec,false); break;
+            case SPELL_AURA_MOD_RANGED_ATTACK_POWER: weight = AttackPowerWeight(spec,true); break;
             case SPELL_AURA_MOD_POWER_REGEN: weight = spec.CombatRole == Role::Heal && effect.MiscValue == POWER_MANA ? 2 : 0; break;
             case SPELL_AURA_MOD_DODGE_PERCENT: weight = spec.CombatRole == Role::Tank ? 10 : 0; break;
             case SPELL_AURA_MOD_PARRY_PERCENT: weight = ValuesParry(spec) ? 10 : 0; break;
@@ -695,6 +719,8 @@ double SpellScore(uint32 spellId, Spec const& spec, uint8 depth = 0)
             default: break;
         }
         score += std::max(effect.BasePoints,0) * weight;
+        if (effect.Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
+            score += std::clamp(effect.BasePoints,0,5000) * OffensiveProcWeight(spec,enemyTarget);
         if (effect.ApplyAuraName == SPELL_AURA_MOD_DAMAGE_TAKEN && spec.CombatRole == Role::Tank)
             score += std::max(-effect.BasePoints,0) * 5;
         if (effect.Effect == SPELL_EFFECT_ADD_EXTRA_ATTACKS && !spec.Caster && spec.CombatRole == Role::Damage)
@@ -715,7 +741,8 @@ double StatWeight(uint32 type, Spec const& spec)
         case ITEM_MOD_STRENGTH: return !spec.Caster && (spec.Class == 1 || spec.Class == 2 || spec.Class == 6) ? 2 : 0;
         case ITEM_MOD_AGILITY: return !spec.Caster && (spec.Class == 3 || spec.Class == 4 || spec.Class == 11 || spec.Class == 7) ? 2.2 : .1;
         case ITEM_MOD_SPELL_POWER: case ITEM_MOD_SPELL_HEALING_DONE: case ITEM_MOD_SPELL_DAMAGE_DONE: return spec.Caster ? 3.2 : 0;
-        case ITEM_MOD_ATTACK_POWER: case ITEM_MOD_RANGED_ATTACK_POWER: return !spec.Caster && spec.CombatRole == Role::Damage ? 1 : 0;
+        case ITEM_MOD_ATTACK_POWER: return AttackPowerWeight(spec,false);
+        case ITEM_MOD_RANGED_ATTACK_POWER: return AttackPowerWeight(spec,true);
         case ITEM_MOD_DEFENSE_SKILL_RATING: return ValuesDefense(spec) ? 2.1 : -2;
         case ITEM_MOD_DODGE_RATING: return spec.CombatRole == Role::Tank ? 2.1 : -2;
         case ITEM_MOD_PARRY_RATING: return ValuesParry(spec) ? 2.1 : -2;
@@ -814,6 +841,14 @@ void AddSpellRatings(Ratings& result, uint32 spellId, Request const& request)
         {
             auto const& spec = *request.Specialization;
             double const value = std::max(effect.CalcValue(),0);
+            if (effect.ApplyAuraName == SPELL_AURA_MOD_RATING)
+            {
+                uint32 const mask = uint32(effect.MiscValue);
+                CombatRating const hit = spec.Caster ? CR_HIT_SPELL : spec.Class == 3 ? CR_HIT_RANGED : CR_HIT_MELEE;
+                if (mask & (1u << hit)) result.Hit += value;
+                if (mask & (1u << CR_EXPERTISE)) result.Expertise += value;
+                if (mask & (1u << CR_DEFENSE_SKILL)) result.Defense += value;
+            }
             if (effect.ApplyAuraName == SPELL_AURA_MOD_SKILL && effect.MiscValue == SKILL_DEFENSE)
                 result.Defense += value / RatingMultiplier(request.Level,spec.Class,CR_DEFENSE_SKILL);
             if (effect.ApplyAuraName == (spec.Caster ? SPELL_AURA_MOD_SPELL_HIT_CHANCE : SPELL_AURA_MOD_HIT_CHANCE))
@@ -1379,7 +1414,7 @@ bool ValidateSnapshot(Request const& request, uint8 race, Plan const& plan, std:
         auto const* tab = talent ? sTalentTabStore.LookupEntry(talent->TalentTab) : nullptr;
         if (!talent || !tab || !(tab->ClassMask & (1u << (request.Specialization->Class - 1))) || step.Rank != ranks[step.Id] ||
             !talent->RankID[step.Rank] || treePoints[talent->TalentTab] < talent->Row * 5 ||
-            (talent->DependsOn && ranks[talent->DependsOn] <= talent->DependsOnRank))
+            !TalentPrerequisiteSatisfied(talent->DependsOn && sTalentStore.LookupEntry(talent->DependsOn),ranks[talent->DependsOn],talent->DependsOnRank))
         {
             error = "Stored talent plan no longer satisfies this core's DBC class/rank/prerequisite rules.";
             return false;

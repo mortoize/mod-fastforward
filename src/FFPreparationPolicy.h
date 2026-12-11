@@ -255,6 +255,37 @@ inline bool ValuesParry(Spec const& spec)
     return spec.CombatRole == Role::Tank && (spec.Class == 1 || spec.Class == 2 || spec.Class == 6);
 }
 
+inline bool RequiresBodyArmorClass(uint32_t inventoryType)
+{
+    // Native InventoryType values: cloaks(16), jewelry and trinkets are shared
+    // equipment; their cloth/misc subclass is not a class armor restriction.
+    for (uint32_t type : {1u,3u,5u,6u,7u,8u,9u,10u,20u})
+        if (type == inventoryType)
+            return true;
+    return false;
+}
+
+inline bool TalentPrerequisiteSatisfied(bool referencedTalentExists, uint32_t allocatedRanks, uint32_t requiredZeroBasedRank)
+{
+    // Match Player::LearnTalent: orphaned DependsOn IDs in3.3.5a DBC data do
+    // not impose a prerequisite. Existing dependency rows still require ranks.
+    return !referencedTalentExists || allocatedRanks > requiredZeroBasedRank;
+}
+
+inline double AttackPowerWeight(Spec const& spec, bool rangedOnly)
+{
+    if (spec.Caster || spec.CombatRole == Role::Heal || (rangedOnly && spec.Class != 3))
+        return 0;
+    return spec.CombatRole == Role::Tank ? .35 : 1;
+}
+
+inline double OffensiveProcWeight(Spec const& spec, bool enemyTarget)
+{
+    if (!enemyTarget || spec.CombatRole == Role::Heal)
+        return 0;
+    return spec.CombatRole == Role::Tank ? .05 : .25;
+}
+
 struct StatGoals
 {
     uint8_t EnemyLevel;

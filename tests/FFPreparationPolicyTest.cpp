@@ -422,3 +422,42 @@ TEST(FFPreparationPolicy, MetaRequiresActualColorsAndSupportsPrismaticCounts)
     EXPECT_FALSE(MetaFits({1,3,0,2},{{5,5,0,1}}));
     EXPECT_FALSE(MetaFits({1,3,0,2},{{2,9,0,1}}));
 }
+
+TEST(FFPreparationPolicy, SharedCloaksAndJewelryDoNotRequireClassBodyArmor)
+{
+    for (uint32_t body : {1u,3u,5u,6u,7u,8u,9u,10u,20u})
+        EXPECT_TRUE(RequiresBodyArmorClass(body)) << body;
+    for (uint32_t shared : {2u,4u,11u,12u,16u,23u,28u})
+        EXPECT_FALSE(RequiresBodyArmorClass(shared)) << shared;
+}
+
+TEST(FFPreparationPolicy, OrphanedTalentDependencyMatchesNativeCoreWithoutBypassingRealRanks)
+{
+    EXPECT_TRUE(TalentPrerequisiteSatisfied(false,0,0));
+    EXPECT_TRUE(TalentPrerequisiteSatisfied(false,0,4));
+    EXPECT_FALSE(TalentPrerequisiteSatisfied(true,0,0));
+    EXPECT_TRUE(TalentPrerequisiteSatisfied(true,1,0));
+    EXPECT_FALSE(TalentPrerequisiteSatisfied(true,1,1));
+    EXPECT_TRUE(TalentPrerequisiteSatisfied(true,2,1));
+}
+
+TEST(FFPreparationPolicy, OffensiveTrinketsContributeDamageAndTankThreatButNeverHealerOrSelfDamage)
+{
+    Request damage,tank,hunter,healer;
+    std::string error;
+    ASSERT_TRUE(ParsePaladin("--level 60 --gear normal --role dd --spec retribution",damage,error));
+    ASSERT_TRUE(Parse("Tank --level 80 --gear normal --role tank --spec blood",6,false,tank,error));
+    ASSERT_TRUE(Parse("Hunter --level 60 --gear normal --role dd --spec survival",3,false,hunter,error));
+    ASSERT_TRUE(ParsePaladin("--level 80 --gear normal --role heal --spec holy",healer,error));
+    EXPECT_GT(AttackPowerWeight(*tank.Specialization,false),0);
+    EXPECT_LT(AttackPowerWeight(*tank.Specialization,false),AttackPowerWeight(*damage.Specialization,false));
+    EXPECT_EQ(AttackPowerWeight(*tank.Specialization,true),0);
+    EXPECT_EQ(AttackPowerWeight(*damage.Specialization,true),0);
+    EXPECT_GT(AttackPowerWeight(*hunter.Specialization,true),0);
+    EXPECT_EQ(AttackPowerWeight(*healer.Specialization,false),0);
+    EXPECT_GT(OffensiveProcWeight(*damage.Specialization,true),0);
+    EXPECT_GT(OffensiveProcWeight(*tank.Specialization,true),0);
+    EXPECT_LT(OffensiveProcWeight(*tank.Specialization,true),OffensiveProcWeight(*damage.Specialization,true));
+    EXPECT_EQ(OffensiveProcWeight(*damage.Specialization,false),0);
+    EXPECT_EQ(OffensiveProcWeight(*healer.Specialization,true),0);
+}

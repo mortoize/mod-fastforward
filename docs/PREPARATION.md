@@ -65,8 +65,13 @@ pool is not broadened. Holy/Protection librams and cat/bear idols are distinct.
 Candidate items must satisfy race/class, level, armor type, weapon proficiency,
 spec/role scoring, uniqueness and profile ceilings. Reputation/profession-gated,
 scaling, random-property/suffix, event or map-restricted items are excluded.
-Spell effects contribute to caster/healer/tank scoring; unknown proc-only
-trinkets are excluded. The deterministic plan records every slot/item/source and
+Body armor uses the class's armor type; shared cloaks and jewelry retain their
+native class/race usability instead of inheriting that body-armor restriction.
+Spell effects contribute to caster/healer/tank scoring, including relevant
+passive rating auras, offensive enemy-target damage/DoT procs and tank threat
+from attack power. Unknown proc-only trinkets remain excluded; healer profiles
+do not score offensive procs and self-damage does not count as an offensive
+effect. The deterministic plan records every slot/item/source and
 talent/rank, with a stable numeric comparison hash. The actual character is
 checked by `CanUseItem` and `CanEquipItem` before saving. An incomplete loadout
 is rejected explicitly; no lower gear mode is silently substituted. Level-60/70
@@ -80,6 +85,9 @@ alternative DK builds are not guessed from a role label. Talent points are
 actually spent in the active specialization only. The existing second spec is
 preserved. The planner starts with the configured lower-level PvE build and
 continues that specialization to the requested point budget (51/61/71).
+Prerequisites follow `Player::LearnTalent`, including its handling of orphaned
+DBC `DependsOn` IDs: a missing referenced talent row imposes no requirement,
+while a real referenced talent still requires its specified rank.
 
 ## Optional gems, enchants and encounter stat goals
 
