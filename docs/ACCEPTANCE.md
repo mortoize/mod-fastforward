@@ -58,6 +58,13 @@ The collision test exercised a real failed character/item/mail transaction,
 including the post-failure disconnect path. It supplements the successful-save
 and relog tests; it is not merely a simulated boolean failure.
 
+On image 11, 21 additional owned level-1 characters had preparation queued while
+offline; all 21 jobs completed after native managed-bot login. The resulting
+live group roster contained the master and 24 managed bots, all online at level
+80, with mixed roles across Hunter, Shaman, Druid, Rogue, Warlock, Warrior,
+Paladin, Priest and Mage. This confirms multi-character queue processing and
+the observed group roster, rather than a 25-player encounter or load test.
+
 ## Automated and source checks
 
 All 35 FastForward policy tests passed through the existing GoogleTest setup.
