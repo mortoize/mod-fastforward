@@ -67,7 +67,7 @@ the observed group roster, rather than a 25-player encounter or load test.
 
 ## Automated and source checks
 
-All 35 FastForward policy tests passed through the existing GoogleTest setup.
+All 36 FastForward policy tests passed through the existing GoogleTest setup.
 The suite covers strict requests and retry identity, class/spec selection,
 complete frozen-blueprint fields, commit acknowledgement precedence, scoped
 automatic-reward suppression, map allow/deny rules, native talent prerequisites,
@@ -77,9 +77,20 @@ confirmed that dropping spec identity or rating fields, or allowing automatic
 rewards during mutation, is detected by the strengthened assertions. Removing
 the strategy refresh's commit-acknowledgement gate is also detected.
 
-The changed runtime C++ translation units passed syntax checks. The module's
-existing C++ codestyle check, both additive SQL migrations' core SQL codestyle
-checks, and Git whitespace checks passed.
+The subsequent signed-reference correction reads loot references as `int32`
+and normalizes their magnitude after widening to `int64`. The native
+`-34377`/`34377` reference therefore selects the same reference-cache key,
+rather than reinterpreting the placeholder Item5 as direct loot; zero retains
+direct-item meaning. `SignedLootReferenceMagnitudePreservesReferenceRoutingAndHandlesIntegerMinimum`
+also checks the full signed-integer boundaries. Its UndefinedBehaviorSanitizer
+run passed; private negative controls detected both the old negative-to-zero
+fallback and unsafe 32-bit negation of the minimum value. The final integrated
+build and both live profile audits after this correction are separate gates;
+the earlier 248/248 results above are not relabeled as post-fix measurements.
+
+The changed runtime C++ translation units passed syntax checks. The changed
+source, policy and test files passed the core C++ codestyle checker. Both additive
+SQL migrations' earlier core SQL codestyle checks and Git whitespace checks passed.
 
 The fork CI XML verifier accepted genuine successful results and rejected
 `status=notrun/result=suppressed`, duplicated test entries and missing test

@@ -18,6 +18,14 @@ enum class Gear : uint8_t { Normal, Heroic, PreRaid };
 enum class Role : uint8_t { Damage, Tank, Heal };
 enum Source : uint8_t { Normal = 1, Heroic = 2, Quest = 4, Craft = 8, Vendor = 16, AuxiliaryRelic = 32 };
 
+inline uint32_t NormalizeLootReference(int32_t reference)
+{
+    // Native loot resolves signed references by magnitude. Widen before negation
+    // so INT32_MIN remains a nonzero reference key without signed overflow.
+    int64_t const wide = reference;
+    return uint32_t(wide < 0 ? -wide : wide);
+}
+
 class MutationGuard
 {
 public:

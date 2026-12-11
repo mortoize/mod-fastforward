@@ -9,7 +9,7 @@
   },
   "dungeon_master": {
     "repository": "mortoize/mod-dungeon-master",
-    "commit": "b3b40e1db824b94fc0aec8c3df86ba6ae96422d7"
+    "commit": "23b31856ba93301e8d69e748ce761760311348e5"
   },
   "character_services": {
     "repository": "mortoize/mod-character-services",

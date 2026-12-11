@@ -304,7 +304,8 @@ void LoadLootTable(char const* sql, LootTable& rows)
         do
         {
             auto* fields = result->Fetch();
-            rows[fields[0].Get<uint32>()].push_back({fields[1].Get<uint32>(), fields[2].Get<uint32>(), fields[3].Get<uint16>()});
+            rows[fields[0].Get<uint32>()].push_back({fields[1].Get<uint32>(),
+                NormalizeLootReference(fields[2].Get<int32>()), fields[3].Get<uint16>()});
         } while (result->NextRow());
 }
 

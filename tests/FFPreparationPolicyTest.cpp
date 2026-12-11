@@ -1,7 +1,26 @@
 #include "FFPreparationPolicy.h"
 #include <gtest/gtest.h>
 
+#include <limits>
+
 using namespace FFPreparation;
+
+TEST(FFPreparationPolicy, SignedLootReferenceMagnitudePreservesReferenceRoutingAndHandlesIntegerMinimum)
+{
+    // The native row (31311, Item5, Reference-34377) references token table34377.
+    // A nonzero normalized key selects reference expansion, never direct Item5.
+    uint32_t const negativeKey = NormalizeLootReference(-34377);
+    uint32_t const positiveKey = NormalizeLootReference(34377);
+    EXPECT_EQ(negativeKey, 34377u);
+    EXPECT_EQ(positiveKey, 34377u);
+    EXPECT_EQ(negativeKey, positiveKey);
+    EXPECT_NE(negativeKey, 0u);
+    EXPECT_EQ(NormalizeLootReference(0), 0u); // Zero alone retains direct-item meaning.
+    EXPECT_EQ(NormalizeLootReference(-1), 1u);
+    EXPECT_EQ(NormalizeLootReference(1), 1u);
+    EXPECT_EQ(NormalizeLootReference(std::numeric_limits<int32_t>::min()), 2147483648u);
+    EXPECT_EQ(NormalizeLootReference(std::numeric_limits<int32_t>::max()), 2147483647u);
+}
 
 TEST(FFPreparationPolicy, SuccessfulCommitSurvivesDiagnosticReadFailure)
 {
