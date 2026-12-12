@@ -39,8 +39,11 @@ FastForward.Preparation.AllowBots = 0
 # Number of successful/failed online jobs processed per second (1..10).
 # Offline or temporarily busy characters remain queued without SQL polling.
 FastForward.Preparation.JobsPerSecond = 1
-FastForward.Preparation.MaxQueuedJobs = 128
-FastForward.Preparation.ReservationMinutes = 60
+# Resident worker window, independent of durable reservation/backlog size.
+# Range: 1..10000; invalid values fall back to 128.
+# Default: 128. MaxQueuedJobs is a deprecated fallback alias; MaxLoadedJobs wins.
+FastForward.Preparation.MaxLoadedJobs = 128
+# Reservations never expire. Unused reservations must be cancelled manually.
 
 # Utilities are deliberately opt-in. No global Dalaran homebind, taxi unlock,
 # broad reputation grant or preparation gold is applied.

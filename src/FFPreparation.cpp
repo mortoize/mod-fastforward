@@ -4,14 +4,14 @@
  * deliberately does not invoke PlayerbotFactory or randomize human characters.
  */
 #include "FFPreparation.h"
-#include "FFPreparationPolicy.h"
-
 #include "AccountMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "FFJobPolicy.h"
+#include "FFPreparationPolicy.h"
 #include "FastForward.h"
 #include "Guild.h"
 #include "GuildMgr.h"
@@ -29,6 +29,7 @@
 #include "PlayerbotMgr.h"
 #include "QuestDef.h"
 #include "RandomPlayerbotMgr.h"
+#include "Realm.h"
 #include "ScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -55,39 +56,61 @@ namespace
 {
 enum Statements : uint32
 {
-    SelectAll, SelectRequest, InsertJob, BindJob, UpdateState, CancelJob, ResetInterrupted, UpdatePlan, SelectItems, UpdateRelocation, StatementCount
+    SelectAll, SelectRequest, InsertJob, UpdateState, SelectItems,
+    SelectPage, SelectReserved, SelectIdentity, SelectInterrupted, SelectHealth,
+    InsertEvent, InsertCreatedEvent, InsertCreatedLock, InsertLock, DeleteLock,
+    SelectOperation, SelectHistory, CountItems, StatementCount
 };
+
+// The first fourteen columns retain the original decoder/diagnostic ordering.
+std::string const JobColumns =
+    "j.id,j.request_id,j.payload,j.account_id,j.character_guid,j.class,j.level,j.gear,j.spec,"
+    "j.state,j.error,j.report,UNIX_TIMESTAMP(j.created_at),j.blueprint,j.origin_kind,j.revision,"
+    "j.attempt_count,UNIX_TIMESTAMP(j.updated_at),UNIX_TIMESTAMP(j.state_changed_at),"
+    "UNIX_TIMESTAMP(j.bound_at),UNIX_TIMESTAMP(j.used_at),UNIX_TIMESTAMP(j.completed_at),"
+    "UNIX_TIMESTAMP(j.cancelled_at),j.wait_reason_code,j.account_name_at_create,j.character_name_at_bind,"
+    "UNIX_TIMESTAMP(j.bound_character_creation_date),j.history_complete,UNIX_TIMESTAMP(j.history_available_from)";
 
 class Connection final : public MySQLConnection
 {
 public:
     using Statements = FFPreparation::Statements;
     explicit Connection(MySQLConnectionInfo& info) : MySQLConnection(info) { }
-    Connection(ProducerConsumerQueue<SQLOperation*>* queue, MySQLConnectionInfo& info) : MySQLConnection(queue, info) { }
+    Connection(ProducerConsumerQueue<SQLOperation*>* queue, MySQLConnectionInfo& info) : MySQLConnection(queue,info) { }
 
     void DoPrepareStatements() override
     {
         if (!m_reconnecting)
             m_stmts.resize(StatementCount);
-        PrepareStatement(SelectAll, "SELECT id,request_id,payload,account_id,character_guid,class,level,gear,spec,state,error,report,UNIX_TIMESTAMP(created_at),blueprint FROM ff_preparation_jobs WHERE state IN ('queued','reserved','applying','relocating') ORDER BY id", CONNECTION_SYNCH);
-        PrepareStatement(SelectRequest, "SELECT id,request_id,payload,account_id,character_guid,class,level,gear,spec,state,error,report,UNIX_TIMESTAMP(created_at),blueprint FROM ff_preparation_jobs WHERE request_id=? OR id=CAST(? AS UNSIGNED) ORDER BY id LIMIT 1", CONNECTION_SYNCH);
-        PrepareStatement(InsertJob, "INSERT INTO ff_preparation_jobs (request_id,payload,account_id,character_guid,class,level,gear,spec,state,issuer,blueprint,error,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,'','')", CONNECTION_SYNCH);
-        PrepareStatement(BindJob, "UPDATE ff_preparation_jobs SET character_guid=?,state='queued',updated_at=CURRENT_TIMESTAMP WHERE id=? AND character_guid=0 AND state='reserved'", CONNECTION_SYNCH);
-        PrepareStatement(UpdateState, "UPDATE ff_preparation_jobs SET state=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND state NOT IN ('completed','relocating')", CONNECTION_SYNCH);
-        PrepareStatement(CancelJob, "UPDATE ff_preparation_jobs SET state='cancelled',error='',updated_at=CURRENT_TIMESTAMP WHERE id=? AND state IN ('queued','reserved')", CONNECTION_SYNCH);
-        PrepareStatement(ResetInterrupted, "UPDATE ff_preparation_jobs SET state='queued',error='Recovered after worldserver restart',updated_at=CURRENT_TIMESTAMP WHERE state='applying'", CONNECTION_SYNCH);
-        PrepareStatement(UpdatePlan, "UPDATE ff_preparation_jobs SET report=?,plan_hash=?,blueprint=? WHERE id=? AND state='queued'", CONNECTION_SYNCH);
-        PrepareStatement(UpdateRelocation, "UPDATE ff_preparation_jobs SET state=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND state='relocating'", CONNECTION_SYNCH);
+
+        PrepareStatement(SelectAll, "SELECT " + JobColumns + " FROM ff_preparation_jobs j LEFT JOIN characters c ON c.guid=j.character_guid WHERE j.id>? AND j.state IN ('queued','relocating') AND (c.online=1 OR c.guid IS NULL) ORDER BY j.id LIMIT ?", CONNECTION_SYNCH);
+        PrepareStatement(SelectRequest, "SELECT " + JobColumns + " FROM ff_preparation_jobs j WHERE j.request_id=? OR j.id=? ORDER BY j.id LIMIT 2", CONNECTION_SYNCH);
+        PrepareStatement(SelectPage, "SELECT " + JobColumns + " FROM ff_preparation_jobs j WHERE j.id<? ORDER BY j.id DESC LIMIT 100", CONNECTION_SYNCH);
+        PrepareStatement(SelectReserved, "SELECT " + JobColumns + " FROM ff_preparation_jobs j WHERE j.account_id=? AND j.class=? AND j.character_guid=0 AND j.state='reserved' ORDER BY j.id LIMIT 1", CONNECTION_SYNCH);
+        PrepareStatement(SelectInterrupted, "SELECT " + JobColumns + " FROM ff_preparation_jobs j WHERE j.state='applying' ORDER BY j.id LIMIT 100", CONNECTION_SYNCH);
+        PrepareStatement(SelectIdentity, "SELECT account,class,UNIX_TIMESTAMP(creation_date),name FROM characters WHERE guid=?", CONNECTION_SYNCH);
+        // Aggregates always return a row, even on an empty database. A missing row is a DB error.
+        PrepareStatement(SelectHealth, "SELECT COUNT(*) FROM ff_preparation_jobs", CONNECTION_SYNCH);
+        PrepareStatement(InsertJob, "INSERT INTO ff_preparation_jobs (request_id,payload,account_id,character_guid,class,level,gear,spec,state,issuer,blueprint,error,report,origin_kind,revision,account_name_at_create,character_name_at_bind,bound_character_creation_date,bound_at,state_changed_at,history_complete,history_available_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,'','',?,1,?,?,FROM_UNIXTIME(NULLIF(?,0)),IF(?=0,NULL,CURRENT_TIMESTAMP),CURRENT_TIMESTAMP,1,CURRENT_TIMESTAMP)", CONNECTION_BOTH);
+        PrepareStatement(UpdateState, "UPDATE ff_preparation_jobs SET state_changed_at=IF(state<>?,CURRENT_TIMESTAMP,state_changed_at),bound_at=IF(character_guid=0 AND ?<>0,CURRENT_TIMESTAMP,bound_at),cancelled_at=IF(?='cancelled',CURRENT_TIMESTAMP,cancelled_at),completed_at=IF(?='completed',CURRENT_TIMESTAMP,completed_at),state=?,error=?,wait_reason_code=?,character_guid=?,character_name_at_bind=?,bound_character_creation_date=FROM_UNIXTIME(NULLIF(?,0)),attempt_count=?,report=?,blueprint=?,plan_hash=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=?", CONNECTION_BOTH);
+        PrepareStatement(InsertEvent, "INSERT INTO ff_preparation_events (job_id,revision,attempt,event_code,from_state,to_state,actor_kind,actor_account_id,source,reason,operation_id,operation_payload) VALUES (?,?,?,?,?,?,?,NULLIF(?,0),?,?,NULLIF(?,''),?)", CONNECTION_BOTH);
+        PrepareStatement(InsertCreatedEvent, "INSERT INTO ff_preparation_events (job_id,revision,attempt,event_code,from_state,to_state,actor_kind,actor_account_id,source) SELECT id,1,0,IF(state='reserved','reserved','created'),'',state,?,NULLIF(?,0),? FROM ff_preparation_jobs WHERE request_id=?", CONNECTION_BOTH);
+        PrepareStatement(InsertCreatedLock, "INSERT INTO ff_preparation_target_locks (target_key,job_id) SELECT IF(character_guid=0,CONCAT('r:',account_id,':',class),CONCAT('c:',character_guid)),id FROM ff_preparation_jobs WHERE request_id=?", CONNECTION_BOTH);
+        PrepareStatement(InsertLock, "INSERT INTO ff_preparation_target_locks (target_key,job_id) VALUES (?,?)", CONNECTION_BOTH);
+        PrepareStatement(DeleteLock, "DELETE FROM ff_preparation_target_locks WHERE job_id=?", CONNECTION_BOTH);
+        PrepareStatement(CountItems, "SELECT COUNT(*) FROM ff_preparation_items WHERE job_id=?", CONNECTION_SYNCH);
         PrepareStatement(SelectItems, "SELECT item_guid,item_entry,slot,origin FROM ff_preparation_items WHERE job_id=? ORDER BY origin,slot,item_guid", CONNECTION_SYNCH);
+        PrepareStatement(SelectOperation, "SELECT job_id,operation_payload FROM ff_preparation_events WHERE operation_id=?", CONNECTION_SYNCH);
+        PrepareStatement(SelectHistory, "SELECT event_id,revision,attempt,event_code,from_state,to_state,UNIX_TIMESTAMP(occurred_at),actor_kind,actor_account_id,source,reason,operation_id FROM ff_preparation_events WHERE job_id=? AND event_id<? ORDER BY event_id DESC LIMIT ?", CONNECTION_SYNCH);
     }
 };
 
 class JobPool final : public ModuleDatabasePool
 {
 public:
-    PreparedStatementBase* GetPreparedStatement(uint32 index)
+    PreparedStatement<Connection>* GetPreparedStatement(uint32 index)
     {
-        return new PreparedStatementBase(index,GetPreparedStatementParamCount(index));
+        return new PreparedStatement<Connection>(index,GetPreparedStatementParamCount(index));
     }
 protected:
     MySQLConnection* CreateConnection(MySQLConnectionInfo& info) override
@@ -95,6 +118,7 @@ protected:
         return new Connection(info);
     }
 };
+using JobTransaction = std::shared_ptr<Transaction<Connection>>;
 
 JobPool Jobs;
 bool DatabaseReady = false;
@@ -114,8 +138,8 @@ struct EnhancementPolicy { bool Gems; bool Enchants; uint32 EnchantCap; uint32 G
 std::map<std::tuple<uint8,Gear,uint8>,EnhancementPolicy> EnhancementProfiles;
 uint32 Tick = 0;
 uint32 JobsPerTick = 1;
-uint32 MaxQueuedJobs = 128;
-uint32 ReservationMinutes = 60;
+uint32 MaxLoadedJobs = 128;
+uint32 WorkerCursor = 0;
 std::array<uint32,3> NormalCaps{65,115,219};
 std::array<uint32,3> HeroicCaps{0,125,232};
 std::array<uint32,3> PreRaidCaps{85,125,264};
@@ -135,6 +159,23 @@ struct Job
     std::string Report;
     uint64 Created = 0;
     std::string Snapshot;
+    uint8 Class = 0;
+    std::string Spec;
+    std::string Origin;
+    uint32 Revision = 0;
+    uint32 Attempts = 0;
+    uint64 Updated = 0;
+    uint64 Changed = 0;
+    uint64 Bound = 0;
+    uint64 Used = 0;
+    uint64 Completed = 0;
+    uint64 Cancelled = 0;
+    std::string Wait;
+    std::string AccountName;
+    std::string CharacterName;
+    uint64 Birth = 0;
+    bool HistoryComplete = false;
+    uint64 HistoryFrom = 0;
 };
 
 std::map<uint32,Job> Active;
@@ -176,16 +217,89 @@ std::string JsonEscape(std::string const& text)
 void Reply(ChatHandler* handler, bool json, bool ok, std::string const& state, std::string const& message, uint32 id = 0)
 {
     if (json)
-        handler->SendSysMessage(Acore::StringFormat("{{\"ok\":{},\"jobId\":{},\"status\":\"{}\",\"errorCode\":\"{}\",\"message\":\"{}\"}}", ok ? "true" : "false", id, JsonEscape(state),ok ? "" : state == "conflict" ? "REQUEST_CONFLICT" : state == "busy" ? "TARGET_BUSY" : state == "unavailable" ? "MODULE_UNAVAILABLE" : "INVALID_ARGUMENT",JsonEscape(message)));
+        handler->SendSysMessage(Acore::StringFormat("{{\"ok\":{},\"jobId\":{},\"status\":\"{}\",\"errorCode\":\"{}\",\"message\":\"{}\"}}", ok ? "true" : "false", id, JsonEscape(state),ok ? "" : state == "AMBIGUOUS_REFERENCE" || state == "DB_FAILURE" ? state.c_str() : state == "conflict" ? "REQUEST_CONFLICT" : state == "busy" ? "TARGET_BUSY" : state == "unavailable" ? "MODULE_UNAVAILABLE" : "INVALID_ARGUMENT",JsonEscape(message)));
     else
         handler->SendSysMessage(Acore::StringFormat("FastForward{}: {} {}", id ? " #" + std::to_string(id) : "", state, message));
 }
 
-void ReplyJob(ChatHandler* handler, Job const& job, bool json)
+std::string Timestamp(uint64 value)
+{
+    if (!value)
+        return "null";
+
+    std::time_t const time = value;
+    std::tm result{};
+    gmtime_r(&time,&result);
+    char text[32];
+    std::strftime(text,sizeof(text),"%Y-%m-%dT%H:%M:%SZ",&result);
+    return '"' + std::string(text) + '"';
+}
+
+bool HasItems(Job const& job)
+{
+    auto* query = Jobs.GetPreparedStatement(CountItems);
+    query->SetData(0,job.Id);
+    auto result = Jobs.Query(query);
+    return !result || result->Fetch()[0].Get<uint64>() != 0;
+}
+
+bool UnusedProof(Job const& job)
+{
+    return JobUnusedProof(job.State,job.Used,job.HistoryComplete,HasItems(job));
+}
+
+bool RestoreProof(Job const& job)
+{
+    Blueprint plan;
+    return job.State == "expired" && !job.Guid && !job.Used && job.Origin == "reservation" &&
+        !HasItems(job) && DecodeBlueprint(job.Snapshot,plan) && plan.Equipment.empty();
+}
+
+std::string JobMetadata(Job const& job)
+{
+    std::string accountName = job.AccountName;
+    bool const accountPresent = AccountMgr::GetName(job.Account,accountName);
+    std::string characterName = job.CharacterName;
+    auto const* character = job.Guid ? sCharacterCache->GetCharacterCacheByGuid(
+        ObjectGuid::Create<HighGuid::Player>(job.Guid)) : nullptr;
+    if (character && character->AccountId == job.Account)
+        characterName = character->Name;
+
+    return Acore::StringFormat(
+        "\"accountId\":{},\"accountName\":\"{}\",\"accountNameAtCreate\":\"{}\",\"accountMissing\":{},"
+        "\"characterName\":\"{}\",\"characterNameAtBind\":\"{}\",\"characterMissing\":{},"
+        "\"class\":{},\"origin\":\"{}\",\"used\":{},\"revision\":{},\"attemptCount\":{},"
+        "\"createdAt\":{},\"updatedAt\":{},\"stateChangedAt\":{},\"boundAt\":{},\"usedAt\":{},"
+        "\"completedAt\":{},\"cancelledAt\":{},\"expiresAt\":null,\"neverExpires\":true,"
+        "\"waitReason\":\"{}\",\"historyComplete\":{},\"historyAvailableFrom\":{}",
+        job.Account,JsonEscape(accountName),JsonEscape(job.AccountName),accountPresent ? "false" : "true",
+        JsonEscape(characterName),JsonEscape(job.CharacterName),job.Guid && !character ? "true" : "false",
+        job.Class,job.Origin,JobUsed(job.State,job.Used) ? "true" : "false",job.Revision,job.Attempts,
+        Timestamp(job.Created),Timestamp(job.Updated),Timestamp(job.Changed),Timestamp(job.Bound),Timestamp(job.Used),
+        Timestamp(job.Completed),Timestamp(job.Cancelled),JsonEscape(job.Wait),job.HistoryComplete ? "true" : "false",
+        Timestamp(job.HistoryFrom));
+}
+
+void ReplySummary(ChatHandler* handler, Job const& job)
+{
+    std::string name = job.AccountName;
+    AccountMgr::GetName(job.Account,name);
+    Reply(handler,false,true,job.State,Acore::StringFormat("account={}({}) origin={} used={} class={} spec={} level={} gear={} character={}({})",
+        name,job.Account,job.Origin,JobUsed(job.State,job.Used),job.Class,job.Spec,job.Preparation.Level,
+        GearName(job.Preparation.Equipment),job.Guid ? job.CharacterName : "awaiting new character",job.Guid),job.Id);
+    handler->SendSysMessage("  request-id=" + job.Preparation.RequestId + " created=" + Timestamp(job.Created) +
+        " updated=" + Timestamp(job.Updated) + " wait=" + job.Wait + " " + job.Error);
+}
+
+void ReplyJob(ChatHandler* handler, Job const& job, bool json, std::string const& operation = {})
 {
     if (!json)
     {
-        Reply(handler,false,job.State != "failed",job.State,"request-id=" + job.Preparation.RequestId + " " + job.Error + " " + job.Report,job.Id);
+        ReplySummary(handler,job);
+        if (!operation.empty())
+            handler->SendSysMessage("  operation-id=" + operation);
+
+        handler->SendSysMessage("  " + job.Report);
         return;
     }
     Blueprint plan;
@@ -248,7 +362,10 @@ void ReplyJob(ChatHandler* handler, Job const& job, bool json)
                 result += Acore::StringFormat("{{\"guid\":{},\"item\":{},\"slot\":{},\"origin\":{}}}",fields[0].Get<uint32>(),fields[1].Get<uint32>(),fields[2].Get<uint8>(),fields[3].Get<uint8>());
             } while (rows->NextRow());
     }
-    result += "]}";
+    result += "]," + JobMetadata(job) + Acore::StringFormat(
+        ",\"operationId\":\"{}\",\"blueprintVersion\":{},\"canCancel\":{},\"canRetry\":{},\"canRestore\":{}}}",
+        JsonEscape(operation),snapshot ? plan.Version : 0,(CanCancel(job.State) || UnusedProof(job)) ? "true" : "false",
+        UnusedProof(job) ? "true" : "false",RestoreProof(job) ? "true" : "false");
     handler->SendSysMessage(result);
 }
 
@@ -261,9 +378,11 @@ Job ReadJob(Field* fields)
     job.Account = fields[3].Get<uint32>();
     job.Guid = fields[4].Get<uint32>();
     uint8 const classId = fields[5].Get<uint8>();
+    job.Class = classId;
     job.Preparation.Level = fields[6].Get<uint8>();
     job.Preparation.Equipment = Gear(fields[7].Get<uint8>());
     auto const specName = fields[8].Get<std::string>();
+    job.Spec = specName;
     for (auto const& spec : Specs())
         if (spec.Class == classId && spec.Name == specName)
             job.Preparation.Specialization = &spec;
@@ -272,48 +391,179 @@ Job ReadJob(Field* fields)
     job.Report = fields[11].Get<std::string>();
     job.Created = fields[12].Get<uint64>();
     job.Snapshot = fields[13].Get<std::string>();
+    job.Origin = fields[14].Get<std::string>();
+    job.Revision = fields[15].Get<uint32>();
+    job.Attempts = fields[16].Get<uint32>();
+    auto timestamp = [fields](uint8 index) { return fields[index].IsNull() ? uint64(0) : fields[index].Get<uint64>(); };
+    job.Updated = timestamp(17);
+    job.Changed = timestamp(18);
+    job.Bound = timestamp(19);
+    job.Used = timestamp(20);
+    job.Completed = timestamp(21);
+    job.Cancelled = timestamp(22);
+    job.Wait = fields[23].Get<std::string>();
+    job.AccountName = fields[24].Get<std::string>();
+    job.CharacterName = fields[25].Get<std::string>();
+    job.Birth = timestamp(26);
+    job.HistoryComplete = fields[27].Get<bool>();
+    job.HistoryFrom = timestamp(28);
     if (job.Preparation.Equipment == Gear::PreRaid)
         job.Preparation.Raid = job.Preparation.Level == 80 ? "icc" : job.Preparation.Level == 70 ? "karazhan" : "molten-core";
     return job;
 }
 
-void State(Job& job, std::string const& state, std::string const& error = {})
+bool ReadStored(uint32 id, Job& job)
 {
-    auto* statement = Jobs.GetPreparedStatement(job.State == "relocating" ? UpdateRelocation : UpdateState);
-    statement->SetData(0, state);
-    statement->SetData(1, error);
-    statement->SetData(2, job.Id);
-    Jobs.DirectExecute(statement);
-    job.State = state;
-    job.Error = error;
-    if (state == "failed")
+    auto* query = Jobs.GetPreparedStatement(SelectRequest);
+    query->SetData(0,"");
+    query->SetData(1,id);
+    if (auto rows = Jobs.Query(query))
     {
-        // A lost commit response must not overwrite an already durable gear
-        // completion/relocation marker. Recover it as read-only state, then let
-        // the failure path disconnect without publishing unconfirmed memory.
-        auto* query = Jobs.GetPreparedStatement(SelectRequest);
-        query->SetData(0,job.Preparation.RequestId);
-        query->SetData(1,"0");
-        if (auto stored = Jobs.Query(query))
+        job = ReadJob(rows->Fetch());
+        return true;
+    }
+    return false;
+}
+
+struct Actor
+{
+    std::string Kind = "system";
+    uint32 Account = 0;
+    std::string Source = "worker";
+};
+
+Actor Operator(ChatHandler* handler)
+{
+    auto* session = handler->GetSession();
+    return session ? Actor{"admin",session->GetAccountId(),"in_game"} : Actor{"console_or_soap",0,"console_or_soap"};
+}
+
+bool Commit(JobTransaction const& transaction)
+{
+    auto result = Jobs.AsyncCommitTransaction(transaction);
+    return result.m_future.get();
+}
+
+std::string TargetKey(Job const& job)
+{
+    return job.Guid ? "c:" + std::to_string(job.Guid) :
+        "r:" + std::to_string(job.Account) + ':' + std::to_string(job.Class);
+}
+
+// Every writer first inserts revision N+1. A stale revision conflicts with its existing
+// unique audit row and rolls back the WHOLE transaction, including character saves.
+bool Persist(Job& job, Job next, std::string const& event, Actor const& actor = {},
+    std::string const& reason = {}, std::string const& operation = {}, std::string const& payload = {},
+    bool unusedProof = false)
+{
+    if (!JobTransition(job.State,next.State,unusedProof))
+        return false;
+
+    auto transaction = std::make_shared<Transaction<Connection>>();
+    auto* audit = Jobs.GetPreparedStatement(InsertEvent);
+    audit->SetData(0,job.Id);
+    audit->SetData(1,job.Revision + 1);
+    audit->SetData(2,next.Attempts);
+    audit->SetData(3,event);
+    audit->SetData(4,job.State);
+    audit->SetData(5,next.State);
+    audit->SetData(6,actor.Kind);
+    audit->SetData(7,actor.Account);
+    audit->SetData(8,actor.Source);
+    audit->SetData(9,reason.substr(0,512));
+    audit->SetData(10,operation);
+    audit->SetData(11,payload);
+    transaction->Append(audit);
+    auto* update = Jobs.GetPreparedStatement(UpdateState);
+    update->SetData(0,next.State);
+    update->SetData(1,next.Guid);
+    update->SetData(2,next.State);
+    update->SetData(3,next.State);
+    update->SetData(4,next.State);
+    update->SetData(5,next.Error.substr(0,2048));
+    update->SetData(6,next.Wait);
+    update->SetData(7,next.Guid);
+    update->SetData(8,next.CharacterName);
+    update->SetData(9,next.Birth);
+    update->SetData(10,next.Attempts);
+    update->SetData(11,next.Report);
+    update->SetData(12,next.Snapshot);
+    Blueprint plan;
+    update->SetData(13,DecodeBlueprint(next.Snapshot,plan) ? plan.Fingerprint : uint64(0));
+    update->SetData(14,job.Id);
+    update->SetData(15,job.Revision);
+    transaction->Append(update);
+    bool const ownsTarget = next.State == "reserved" || next.State == "queued" ||
+        next.State == "applying" || next.State == "relocating";
+    if (!ownsTarget || TargetKey(job) != TargetKey(next) || !JobOpen(job.State) || job.State == "failed")
+    {
+        auto* release = Jobs.GetPreparedStatement(DeleteLock);
+        release->SetData(0,job.Id);
+        transaction->Append(release);
+        if (ownsTarget)
         {
-            auto recovered = ReadJob(stored->Fetch());
-            if (recovered.State == "completed" || recovered.State == "relocating")
-                job = std::move(recovered);
+            auto* acquire = Jobs.GetPreparedStatement(InsertLock);
+            acquire->SetData(0,TargetKey(next));
+            acquire->SetData(1,job.Id);
+            transaction->Append(acquire);
         }
     }
+    bool const committed = Commit(transaction);
+    // Refresh on both outcomes; never turn a failed ACK into a successful command.
+    if (!ReadStored(job.Id,job) && committed)
+    {
+        next.Revision++;
+        job = std::move(next);
+    }
+    return committed;
+}
+
+bool State(Job& job, std::string const& state, std::string const& error = {})
+{
+    Job next = job;
+    next.State = state;
+    next.Error = error;
+    next.Wait = state == "queued" && !error.empty() ? "target_busy" : "";
+    std::string const event = state == job.State ? "waiting_reason_changed" : state == "applying" ?
+        "applying_started" : state == "completed" ? "relocation_completed" : state == "failed" ? "failed" : "recovered_after_restart";
+    if (state == "applying")
+        ++next.Attempts;
+
+    return Persist(job,std::move(next),event,{},error);
 }
 
 void LoadJobs()
 {
     Active.clear();
-    auto result = Jobs.Query(Jobs.GetPreparedStatement(SelectAll));
-    if (result)
-        do
-        {
-            auto job = ReadJob(result->Fetch());
-            if (job.Preparation.Specialization)
-                Active.emplace(job.Id, std::move(job));
-        } while (result->NextRow());
+    auto* query = Jobs.GetPreparedStatement(SelectAll);
+    query->SetData(0,WorkerCursor);
+    query->SetData(1,MaxLoadedJobs);
+    auto result = Jobs.Query(query);
+    if (!result)
+    {
+        WorkerCursor = 0;
+        return;
+    }
+    do
+    {
+        auto job = ReadJob(result->Fetch());
+        WorkerCursor = job.Id;
+        Active.emplace(job.Id,std::move(job));
+    } while (result->NextRow());
+}
+
+bool Identity(Job const& job, Player* player = nullptr)
+{
+    auto* query = Jobs.GetPreparedStatement(SelectIdentity);
+    query->SetData(0,job.Guid);
+    auto result = Jobs.Query(query);
+    if (!result || !job.Birth)
+        return false;
+
+    auto* fields = result->Fetch();
+    return fields[0].Get<uint32>() == job.Account && fields[1].Get<uint8>() == job.Class &&
+        fields[2].Get<uint64>() == job.Birth && (!player || (player->GetSession()->GetAccountId() == job.Account &&
+        player->getClass() == job.Class && player->GetGUID().GetCounter() == job.Guid));
 }
 
 void ExpandLoot(uint32 lootId, LootTable const& table, LootTable const& references, uint8 expansion, uint8 source, uint16 mode, std::unordered_set<uint32>& visited, uint32 onlyItem = 0)
@@ -1764,15 +2014,18 @@ bool AuthorizedJob(ChatHandler* handler, Job const& job)
     auto* session = handler->GetSession();
     if (!session)
         return true;
+
     if (!job.Guid)
-    {
-        if (session->GetSecurity() >= SEC_ADMINISTRATOR)
-            return true;
-        handler->SendSysMessage("Account reservation jobs require administrator security.");
-        return false;
-    }
-    ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(job.Guid);
-    return session->GetAccountId() == job.Account || !handler->HasLowerSecurity(nullptr,guid,true);
+        return session->GetSecurity() >= SEC_ADMINISTRATOR;
+
+    if (session->GetAccountId() == job.Account)
+        return true;
+
+    std::string name;
+    if (!AccountMgr::GetName(job.Account,name))
+        return session->GetSecurity() >= SEC_ADMINISTRATOR;
+
+    return session->GetSecurity() > AccountMgr::GetSecurity(job.Account,realm.Id.Realm);
 }
 
 void RecordItem(CharacterDatabaseTransaction transaction, uint32 jobId, Item const* item, uint8 slot, uint8 origin)
@@ -1911,14 +2164,12 @@ void Prepare(Job& job, Player* player)
         }
         items.emplace_back(entry.Slot,std::move(item));
     }
-    auto* savePlan = Jobs.GetPreparedStatement(UpdatePlan);
-    job.Report = Describe(job.Preparation,plan);
-    savePlan->SetData(0,job.Report);
-    savePlan->SetData(1,plan.Fingerprint);
-    savePlan->SetData(2,EncodeBlueprint(plan));
-    savePlan->SetData(3,job.Id);
-    Jobs.DirectExecute(savePlan);
-    State(job,"applying");
+    Job resolved = job;
+    resolved.Report = Describe(job.Preparation,plan);
+    resolved.Snapshot = EncodeBlueprint(plan);
+    if (!Persist(job,std::move(resolved),"plan_resolved") || !State(job,"applying"))
+        return;
+
     auto* lockCheck = Jobs.GetPreparedStatement(SelectRequest);
     lockCheck->SetData(0,job.Preparation.RequestId);
     lockCheck->SetData(1,"0");
@@ -2064,8 +2315,13 @@ void Prepare(Job& job, Player* player)
     // Gear completion and destination are atomic. Relocating is durable and is
     // never recovered as applying/queued; retries can only finish the journey.
     std::string const savedState = relocation ? "relocating" : "completed";
-    transaction->Append("UPDATE ff_preparation_jobs SET state='{}',error='',plan_hash={},updated_at=CURRENT_TIMESTAMP WHERE id={} AND state='applying'",
-        savedState,plan.Fingerprint,job.Id);
+    transaction->Append("INSERT INTO ff_preparation_events (job_id,revision,attempt,event_code,from_state,to_state,actor_kind,source) VALUES ({},{},{},'character_saved','applying','{}','system','worker')",
+        job.Id,job.Revision + 1,job.Attempts,savedState);
+    transaction->Append("UPDATE ff_preparation_jobs SET state='{}',error='',wait_reason_code='',plan_hash={},revision=revision+1,used_at=CURRENT_TIMESTAMP,state_changed_at=CURRENT_TIMESTAMP,completed_at=IF({}=1,CURRENT_TIMESTAMP,NULL),updated_at=CURRENT_TIMESTAMP WHERE id={} AND revision={} AND state='applying'",
+        savedState,plan.Fingerprint,relocation ? 0 : 1,job.Id,job.Revision);
+    if (!relocation)
+        transaction->Append("DELETE FROM ff_preparation_target_locks WHERE job_id={}",job.Id);
+
     // A single bounded job is committed before returning to the world loop, so
     // a concurrent logout/autosave cannot save an uncommitted in-memory result.
     // The SOAP command itself has already returned its durable queued ACK.
@@ -2086,6 +2342,13 @@ void Prepare(Job& job, Player* player)
             LOG_ERROR("module", "FastForward: job {} character transaction committed, but diagnostic marker read failed or differed. Keeping confirmed completion; inspect database connectivity/marker without replaying the job.",job.Id);
         for (auto& delivery : deliveries)
             delivery->Publish();
+        if (committed)
+            job = ReadJob(committed->Fetch());
+        else
+        {
+            ++job.Revision;
+            job.Used = uint64(std::time(nullptr));
+        }
         job.State = savedState;
         job.Snapshot = EncodeBlueprint(plan);
         job.Error.clear();
@@ -2302,22 +2565,22 @@ bool Submit(ChatHandler* handler, char const* args, bool reserve)
     if (reserve)
         ConfigureTargets(request,0,plan);
     HashPlan(plan);
-    auto const queued = std::count_if(Active.begin(),Active.end(),[](auto const& entry)
+    uint64 birth = 0;
+    std::string characterName;
+    if (guid)
     {
-        return IsPreparationActive(entry.second.State.c_str());
-    });
-    if (uint32(queued) >= MaxQueuedJobs)
-    {
-        Reply(handler,request.Json,false,"busy","Preparation queue is full. Existing request IDs remain safe to retry.");
-        return true;
-    }
-    for (auto const& [id,job] : Active)
-        if ((guid && job.Guid == guid || !guid && !job.Guid && job.Account == account && job.Preparation.Specialization->Class == request.Specialization->Class) &&
-            IsPreparationActive(job.State.c_str()))
+        auto* identity = Jobs.GetPreparedStatement(SelectIdentity);
+        identity->SetData(0,guid);
+        auto row = Jobs.Query(identity);
+        if (!row || row->Fetch()[0].Get<uint32>() != account || row->Fetch()[1].Get<uint8>() != request.Specialization->Class)
         {
-            Reply(handler,request.Json,false,"busy","An active request already owns this character/account-class. Cancel it or wait for completion.",id);
+            Reply(handler,request.Json,false,"failed","Target identity cannot be verified. No changes made.");
             return true;
         }
+        birth = row->Fetch()[2].Get<uint64>();
+        characterName = row->Fetch()[3].Get<std::string>();
+    }
+    auto transaction = std::make_shared<Transaction<Connection>>();
     auto* insert = Jobs.GetPreparedStatement(InsertJob);
     insert->SetData(0,request.RequestId);
     insert->SetData(1,payload);
@@ -2330,14 +2593,32 @@ bool Submit(ChatHandler* handler, char const* args, bool reserve)
     insert->SetData(8,reserve ? "reserved" : "queued");
     insert->SetData(9,handler->GetSession() ? "gm-account:" + std::to_string(handler->GetSession()->GetAccountId()) : "authenticated-core-console-or-soap");
     insert->SetData(10,EncodeBlueprint(plan));
-    Jobs.DirectExecute(insert);
+    insert->SetData(11,reserve ? "reservation" : "apply");
+    std::string accountName;
+    AccountMgr::GetName(account,accountName);
+    insert->SetData(12,accountName);
+    insert->SetData(13,characterName);
+    insert->SetData(14,birth);
+    insert->SetData(15,guid);
+    transaction->Append(insert);
+    auto const actor = Operator(handler);
+    auto* audit = Jobs.GetPreparedStatement(InsertCreatedEvent);
+    audit->SetData(0,actor.Kind);
+    audit->SetData(1,actor.Account);
+    audit->SetData(2,actor.Source);
+    audit->SetData(3,request.RequestId);
+    transaction->Append(audit);
+    auto* slot = Jobs.GetPreparedStatement(InsertCreatedLock);
+    slot->SetData(0,request.RequestId);
+    transaction->Append(slot);
+    bool const acknowledged = Commit(transaction);
     query = Jobs.GetPreparedStatement(SelectRequest);
     query->SetData(0,request.RequestId);
     query->SetData(1,"0");
     auto stored = Jobs.Query(query);
-    if (!stored)
+    if (!stored || !acknowledged)
     {
-        Reply(handler,request.Json,false,"failed","Request could not be persisted. No character changes made.");
+        Reply(handler,request.Json,false,"conflict","Request was not acknowledged; the target/request-id may already be owned. Query status before retrying.");
         return true;
     }
     auto job = ReadJob(stored->Fetch());
@@ -2346,9 +2627,7 @@ bool Submit(ChatHandler* handler, char const* args, bool reserve)
         Reply(handler,request.Json,false,"conflict","request-id was concurrently used for another payload.");
         return true;
     }
-    auto const id = job.Id;
-    Active[id] = std::move(job);
-    ReplyJob(handler,Active[id],request.Json);
+    ReplyJob(handler,job,request.Json);
     return true;
 }
 
@@ -2380,8 +2659,13 @@ public:
         EnemyDifferences[1] = std::clamp(sConfigMgr->GetOption<uint8>("FastForward.Preparation.HeroicEnemyLevelDifference",2),uint8(0),uint8(3));
         EnemyDifferences[2] = std::clamp(sConfigMgr->GetOption<uint8>("FastForward.Preparation.PreRaidEnemyLevelDifference",3),uint8(0),uint8(3));
         JobsPerTick = std::clamp(sConfigMgr->GetOption<uint32>("FastForward.Preparation.JobsPerSecond",1),1u,10u);
-        MaxQueuedJobs = std::clamp(sConfigMgr->GetOption<uint32>("FastForward.Preparation.MaxQueuedJobs",128),1u,10000u);
-        ReservationMinutes = std::clamp(sConfigMgr->GetOption<uint32>("FastForward.Preparation.ReservationMinutes",60),1u,10080u);
+        auto const legacyWindow = sConfigMgr->GetOption<uint32>("FastForward.Preparation.MaxQueuedJobs",128,false);
+        MaxLoadedJobs = sConfigMgr->GetOption<uint32>("FastForward.Preparation.MaxLoadedJobs",legacyWindow,false);
+        if (!MaxLoadedJobs || MaxLoadedJobs > 10000)
+        {
+            MaxLoadedJobs = 128;
+            LOG_ERROR("module.fastforward", "MaxLoadedJobs must be 1..10000; using default 128");
+        }
         for (uint8 i = 0; i < 3; ++i)
         {
             std::string const level = i == 0 ? "60" : i == 1 ? "70" : "80";
@@ -2433,8 +2717,6 @@ public:
     }
     void OnStartup() override
     {
-        if (!Enabled)
-            return;
         Jobs.SetConnectionInfo(sConfigMgr->GetOption<std::string>("CharacterDatabaseInfo",""),0,1);
         if (Jobs.Open() || !Jobs.PrepareStatements())
         {
@@ -2442,46 +2724,55 @@ public:
             return;
         }
         DatabaseReady = true;
-        Jobs.DirectExecute(Jobs.GetPreparedStatement(ResetInterrupted));
-        LoadJobs();
-        LoadSources();
+        // An applying marker without a character_saved event cannot have committed
+        // its native character transaction. Legacy unknown outcomes remain failed.
+        while (auto rows = Jobs.Query(Jobs.GetPreparedStatement(SelectInterrupted)))
+        {
+            bool progressed = false;
+            do
+            {
+                auto job = ReadJob(rows->Fetch());
+                Job next = job;
+                bool const unused = job.HistoryComplete && !job.Used && !HasItems(job);
+                next.State = unused ? "queued" : "failed";
+                next.Error = unused ? "Recovered after worldserver restart." : "Legacy interrupted outcome is unproven; inspect manually.";
+                progressed |= Persist(job,std::move(next),"recovered_after_restart",{},"worldserver restart",{},{},unused);
+            } while (rows->NextRow());
+            if (!progressed)
+                break;
+        }
+        if (Enabled)
+            LoadSources();
     }
     void OnUpdate(uint32 diff) override
     {
-        if (!Enabled || !DatabaseReady || (Tick += diff) < 1000)
+        if (!Enabled || !DatabaseReady || Sources.empty() || (Tick += diff) < 1000)
             return;
         Tick = 0;
+        LoadJobs();
         uint32 count = 0;
         for (auto& [id,job] : Active)
         {
-            if (job.State == "reserved" && uint64(std::time(nullptr)) > job.Created + ReservationMinutes * 60)
+            auto* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(job.Guid));
+            if (!job.Preparation.Specialization || !Identity(job,player))
             {
-                State(job,"expired","New-character reservation expired before a matching first login.");
+                auto const message = "Target is missing, replaced, transferred or its legacy binding identity is unproven. Manual inspection required.";
+                if (job.Error != message)
+                    State(job,job.State == "relocating" ? "relocating" : "failed",message);
                 continue;
             }
-            if (job.State == "relocating" && job.Guid)
-            {
-                if (auto* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(job.Guid)))
-                {
-                    FinishRelocation(job,player);
-                    if (++count >= JobsPerTick)
-                        break;
-                }
+            if (!player)
                 continue;
-            }
-            if (job.State != "queued" || !job.Guid)
-                continue;
-            if (auto* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(job.Guid)))
-            {
+
+            if (job.State == "relocating")
+                FinishRelocation(job,player);
+            else if (job.State == "queued")
                 Prepare(job,player);
-                if (job.State != "queued" && ++count >= JobsPerTick)
-                    break;
-            }
+
+            if (job.State != "queued" && ++count >= JobsPerTick)
+                break;
         }
-        std::erase_if(Active,[](auto const& entry)
-        {
-            return !IsPreparationActive(entry.second.State.c_str());
-        });
+        Active.clear();
     }
     void OnShutdown() override
     {
@@ -2510,29 +2801,34 @@ public:
     {
         if (!Enabled || !DatabaseReady)
             return;
-        // An ordered exact account + class reservation is consumed once. An
-        // unrelated class reservation can never mask the matching reservation.
-        for (auto& [id,job] : Active)
-        {
-            if (job.State != "reserved" || job.Account != player->GetSession()->GetAccountId() || job.Preparation.Specialization->Class != player->getClass())
-                continue;
-            if (uint64(std::time(nullptr)) > job.Created + ReservationMinutes * 60)
-            {
-                State(job,"expired","New-character reservation expired before a matching first login.");
-                continue;
-            }
-            // Only a new character is eligible; reserve cannot modify arbitrary
-            // pre-existing account characters at their next login.
-            if (player->GetTotalPlayedTime() > 0)
-                continue;
-            auto* bind = Jobs.GetPreparedStatement(BindJob);
-            bind->SetData(0,player->GetGUID().GetCounter());
-            bind->SetData(1,id);
-            Jobs.DirectExecute(bind);
-            job.Guid = player->GetGUID().GetCounter();
-            job.State = "queued";
-            break;
-        }
+        if (player->GetTotalPlayedTime())
+            return;
+
+        auto* query = Jobs.GetPreparedStatement(SelectReserved);
+        query->SetData(0,player->GetSession()->GetAccountId());
+        query->SetData(1,player->getClass());
+        auto row = Jobs.Query(query);
+        if (!row)
+            return;
+
+        auto job = ReadJob(row->Fetch());
+        if (!FirstLoginMatches(player->GetSession()->GetAccountId(),player->getClass(),player->GetTotalPlayedTime(),
+            job.Account,job.Class))
+            return;
+
+        auto* identity = Jobs.GetPreparedStatement(SelectIdentity);
+        identity->SetData(0,player->GetGUID().GetCounter());
+        auto character = Jobs.Query(identity);
+        if (!character)
+            return;
+
+        Job next = job;
+        next.Guid = player->GetGUID().GetCounter();
+        next.Birth = character->Fetch()[2].Get<uint64>();
+        next.CharacterName = character->Fetch()[3].Get<std::string>();
+        next.State = "queued";
+        next.Wait = "worker";
+        Persist(job,std::move(next),"character_bound",Actor{"system",0,"first_login"});
     }
 };
 }
@@ -2564,56 +2860,335 @@ bool Preview(ChatHandler* handler, char const* args)
 bool Apply(ChatHandler* handler, char const* args) { return Submit(handler,args,false); }
 bool Reserve(ChatHandler* handler, char const* args) { return Submit(handler,args,true); }
 
-bool Status(ChatHandler* handler, char const* args)
+namespace
 {
-    std::istringstream input(args ? args : "");
-    std::string key, option, format;
-    input >> key >> option >> format;
-    bool const json = option == "--format" && format == "json";
-    if (!Ready(handler,json))
+std::string Option(ManagementOptions const& options, std::string const& name)
+{
+    auto const found = options.Values.find(name);
+    return found == options.Values.end() ? "" : found->second;
+}
+
+bool ManagementReady(ChatHandler* handler, bool json)
+{
+    if (DatabaseReady && Jobs.Query(Jobs.GetPreparedStatement(SelectHealth)))
         return true;
+
+    Reply(handler,json,false,"DB_FAILURE","Preparation database/schema is unavailable. No success can be confirmed.");
+    return false;
+}
+
+bool Options(ChatHandler* handler, char const* args, ManagementOptions& options)
+{
+    std::string error;
+    if (!ParseManagement(args ? args : "",options,error))
+    {
+        Reply(handler,args && std::string(args).find("--format json") != std::string::npos,false,"invalid",error);
+        return false;
+    }
+    return ManagementReady(handler,options.Json);
+}
+
+bool Lookup(ChatHandler* handler, ManagementOptions const& options, Job& job)
+{
+    auto const explicitId = Option(options,"--job-id");
+    auto const explicitRequest = Option(options,"--request-id");
+    auto const key = !explicitRequest.empty() ? explicitRequest : options.Key;
+    uint32 const id = !explicitId.empty() ? JobNumber(explicitId) : !options.Key.empty() ? JobNumber(key) : 0;
+    if (key.empty() && !id)
+    {
+        Reply(handler,options.Json,false,"invalid","Use --job-id ID or --request-id KEY.");
+        return false;
+    }
     auto* query = Jobs.GetPreparedStatement(SelectRequest);
     query->SetData(0,key);
-    query->SetData(1,std::to_string(JobIdForLookup(key)));
-    if (auto result = Jobs.Query(query))
+    query->SetData(1,id);
+    auto result = Jobs.Query(query);
+    if (!result)
     {
-        auto const job = ReadJob(result->Fetch());
-        if (!AuthorizedJob(handler,job))
-            return true;
-        ReplyJob(handler,job,json);
+        if (ManagementReady(handler,options.Json))
+            Reply(handler,options.Json,false,"not-found","No accessible preparation job/request-id.");
+        return false;
     }
-    else
-        Reply(handler,json,false,"not-found","No such preparation job/request-id.");
+    if (result->GetRowCount() > 1)
+    {
+        Reply(handler,options.Json,false,"AMBIGUOUS_REFERENCE","Numeric request-id matches another job ID; use --job-id or --request-id.");
+        return false;
+    }
+    job = ReadJob(result->Fetch());
+    if (!AuthorizedJob(handler,job))
+    {
+        Reply(handler,options.Json,false,"not-found","No accessible preparation job/request-id.");
+        return false;
+    }
     return true;
 }
 
-bool Cancel(ChatHandler* handler, char const* args)
+bool Mutate(ChatHandler* handler, char const* args, std::string const& action)
 {
-    std::istringstream input(args ? args : "");
-    std::string key, option, format;
-    input >> key >> option >> format;
-    bool const json = option == "--format" && format == "json";
-    if (!Ready(handler,json))
+    ManagementOptions options;
+    Job job;
+    if (!Options(handler,args,options) || !Lookup(handler,options,job))
         return true;
-    for (auto& [id,job] : Active)
-        if (std::to_string(id) == key || job.Preparation.RequestId == key)
+
+    auto operation = Option(options,"--operation-id");
+    auto reason = Option(options,"--reason");
+    if (reason.empty())
+        reason = action == "cancel" ? "manual_cancel" : action;
+
+    if (operation.empty() && action != "cancel")
+    {
+        if (!handler->GetSession())
         {
-            if (!AuthorizedJob(handler,job))
-                return true;
-            if (!CanCancel(job.State))
-                Reply(handler,json,false,job.State,"Only queued/reserved jobs can be cancelled.",id);
-            else
-            {
-                auto* statement = Jobs.GetPreparedStatement(CancelJob);
-                statement->SetData(0,id);
-                Jobs.DirectExecute(statement);
-                job.State = "cancelled";
-                job.Error.clear();
-                Reply(handler,json,true,job.State,"Request cancelled before mutation.",id);
-            }
+            Reply(handler,options.Json,false,"invalid","Console/SOAP retry and restore require --operation-id KEY.",job.Id);
             return true;
         }
-    Reply(handler,json,false,"not-found","No active job/request-id.");
+        static uint32 sequence = 0;
+        operation = Acore::StringFormat("gm-{}-{}-{}",handler->GetSession()->GetAccountId(),
+            std::chrono::system_clock::now().time_since_epoch().count(),++sequence);
+    }
+    auto const actor = Operator(handler);
+    std::string const payload = Acore::StringFormat("{}:{}:{}:{}:{}",action,job.Id,actor.Kind,actor.Account,reason);
+    if (!operation.empty())
+    {
+        auto* query = Jobs.GetPreparedStatement(SelectOperation);
+        query->SetData(0,operation);
+        if (auto row = Jobs.Query(query))
+        {
+            bool const same = row->Fetch()[0].Get<uint32>() == job.Id && row->Fetch()[1].Get<std::string>() == payload;
+            if (same)
+                ReplyJob(handler,job,options.Json,operation);
+            else
+                Reply(handler,options.Json,false,"conflict","operation-id already belongs to another operation payload.",job.Id);
+            return true;
+        }
+    }
+    if (action == "cancel" && job.State == "cancelled")
+    {
+        ReplyJob(handler,job,options.Json);
+        return true;
+    }
+    bool const unused = UnusedProof(job);
+    bool const restore = RestoreProof(job);
+    bool const allowed = action == "cancel" ? CanCancel(job.State) || unused :
+        action == "retry" ? unused && Identity(job) : restore;
+    if (!allowed)
+    {
+        Reply(handler,options.Json,false,"invalid","Transition denied: target, state or proof of unused preparation is unsuitable.",job.Id);
+        return true;
+    }
+    Job next = job;
+    next.State = action == "cancel" ? "cancelled" : action == "restore" ? "reserved" : "queued";
+    next.Error.clear();
+    next.Wait = action == "restore" ? "new_character" : action == "retry" ? "worker" : "";
+    std::string const event = action == "cancel" ? "cancelled" : action == "restore" ?
+        "restored_from_legacy_expiry" : "retry_requested";
+    if (Persist(job,std::move(next),event,actor,reason,operation,payload,unused || restore))
+    {
+        ReplyJob(handler,job,options.Json,operation);
+    }
+    else
+        Reply(handler,options.Json,false,"conflict","Mutation was not acknowledged; inspect status/history before retrying. Another job may own the target.",job.Id);
+    return true;
+}
+}
+
+bool Status(ChatHandler* handler, char const* args)
+{
+    ManagementOptions options;
+    Job job;
+    if (Options(handler,args,options) && Lookup(handler,options,job))
+        ReplyJob(handler,job,options.Json);
+
+    return true;
+}
+
+bool Cancel(ChatHandler* handler, char const* args) { return Mutate(handler,args,"cancel"); }
+bool Retry(ChatHandler* handler, char const* args) { return Mutate(handler,args,"retry"); }
+bool Restore(ChatHandler* handler, char const* args) { return Mutate(handler,args,"restore"); }
+
+bool List(ChatHandler* handler, char const* args)
+{
+    ManagementOptions options;
+    if (!Options(handler,args,options))
+        return true;
+
+    if (!options.Key.empty() || !Option(options,"--job-id").empty() || !Option(options,"--request-id").empty())
+    {
+        Reply(handler,options.Json,false,"invalid","List needs no identifier. Use optional --account, --state, --kind, --class or --character filters.");
+        return true;
+    }
+    auto const state = Option(options,"--state");
+    auto const kind = Option(options,"--kind");
+    auto const account = Option(options,"--account");
+    auto const character = Option(options,"--character");
+    auto const classFilter = Option(options,"--class");
+    if ((!state.empty() && state != "all" && state != "open" && state != "reserved" && state != "queued" &&
+        state != "applying" && state != "relocating" && state != "completed" && state != "failed" && state != "cancelled" && state != "expired") ||
+        (!kind.empty() && kind != "all" && kind != "reservation" && kind != "apply" && kind != "unknown"))
+    {
+        Reply(handler,options.Json,false,"invalid","Unknown state or origin filter.");
+        return true;
+    }
+    uint32 accountId = 0;
+    if (!account.empty())
+    {
+        accountId = JobNumber(account);
+        if (!accountId)
+        {
+            auto name = account;
+            accountId = AccountMgr::GetId(name);
+        }
+        if (!accountId)
+        {
+            Reply(handler,options.Json,false,"invalid","Account filter does not identify an account; numeric IDs also support deleted accounts.");
+            return true;
+        }
+    }
+    uint8 classId = 0;
+    if (!classFilter.empty())
+    {
+        for (auto const& spec : Specs())
+            if (classFilter == spec.ClassName || JobNumber(classFilter) == spec.Class)
+                classId = spec.Class;
+
+        if (!classId)
+        {
+            Reply(handler,options.Json,false,"invalid","Unknown class filter.");
+            return true;
+        }
+    }
+    uint32 characterId = JobNumber(character);
+    if (!character.empty() && !characterId)
+        characterId = sCharacterCache->GetCharacterGuidByName(character).GetCounter();
+
+    std::vector<Job> page;
+    std::map<std::string,uint32> counts;
+    uint32 total = 0, cursor = UINT32_MAX;
+    bool more = false;
+    for (;;)
+    {
+        auto* query = Jobs.GetPreparedStatement(SelectPage);
+        query->SetData(0,cursor);
+        auto rows = Jobs.Query(query);
+        if (!rows)
+            break;
+
+        do
+        {
+            auto job = ReadJob(rows->Fetch());
+            cursor = job.Id;
+            if (!AuthorizedJob(handler,job) || (accountId && job.Account != accountId) ||
+                (classId && job.Class != classId) || (!character.empty() && job.Guid != characterId) ||
+                (!kind.empty() && kind != "all" && job.Origin != kind) ||
+                (state == "open" ? !JobOpen(job.State) : !state.empty() && state != "all" && state != job.State))
+                continue;
+
+            ++total;
+            ++counts[job.State];
+            if (job.Id < options.Before)
+            {
+                if (page.size() < options.Limit)
+                    page.push_back(std::move(job));
+                else
+                    more = true;
+            }
+        } while (rows->NextRow());
+        if (rows->GetRowCount() < 100)
+            break;
+    }
+    if (!ManagementReady(handler,options.Json))
+        return true;
+
+    std::string summary = "{";
+    for (auto const& [name,count] : counts)
+        summary += (summary.size() > 1 ? "," : "") + std::string("\"") + JsonEscape(name) + "\":" + std::to_string(count);
+
+    summary += '}';
+    if (options.Json)
+    {
+        std::string result = Acore::StringFormat("{{\"ok\":true,\"total\":{},\"states\":{},\"limit\":{},\"hasMore\":{},\"nextBefore\":{},\"jobs\":[",
+            total,summary,options.Limit,more ? "true" : "false",more && !page.empty() ? std::to_string(page.back().Id) : "null");
+        bool first = true;
+        for (auto const& job : page)
+        {
+            auto const* spec = job.Preparation.Specialization;
+            if (!first)
+                result += ',';
+
+            first = false;
+            result += Acore::StringFormat("{{\"jobId\":{},\"requestId\":\"{}\",\"status\":\"{}\",\"characterGuid\":{},\"level\":{},\"gear\":\"{}\",\"spec\":\"{}\",\"role\":\"{}\",\"raid\":\"{}\",\"error\":\"{}\",{}}}",
+                job.Id,JsonEscape(job.Preparation.RequestId),job.State,job.Guid,job.Preparation.Level,
+                GearName(job.Preparation.Equipment),JsonEscape(job.Spec),spec ? RoleName(spec->CombatRole) : "",
+                JsonEscape(job.Preparation.Raid),JsonEscape(job.Error),JobMetadata(job));
+        }
+        handler->SendSysMessage(result + "]}");
+    }
+    else
+    {
+        handler->SendSysMessage(Acore::StringFormat("FastForward: {} matching jobs; states={} shown={} hasMore={} nextBefore={}",
+            total,summary,page.size(),more,more && !page.empty() ? page.back().Id : 0));
+        if (page.empty())
+            handler->SendSysMessage("No matching jobs on this page.");
+
+        for (auto const& job : page)
+            ReplySummary(handler,job);
+    }
+    return true;
+}
+
+bool History(ChatHandler* handler, char const* args)
+{
+    ManagementOptions options;
+    Job job;
+    if (!Options(handler,args,options) || !Lookup(handler,options,job))
+        return true;
+
+    auto* query = Jobs.GetPreparedStatement(SelectHistory);
+    query->SetData(0,job.Id);
+    query->SetData(1,options.Before);
+    query->SetData(2,options.Limit + 1);
+    auto rows = Jobs.Query(query);
+    if (!rows)
+    {
+        Reply(handler,options.Json,false,"DB_FAILURE","Audit history is missing or unavailable; inspect the schema.",job.Id);
+        return true;
+    }
+    bool const more = rows->GetRowCount() > options.Limit;
+    uint32 count = 0, cursor = 0;
+    std::string events;
+    do
+    {
+        if (count++ >= options.Limit)
+            break;
+
+        auto* fields = rows->Fetch();
+        cursor = fields[0].Get<uint32>();
+        auto const time = Timestamp(fields[6].Get<uint64>());
+        if (options.Json)
+        {
+            if (!events.empty())
+                events += ',';
+
+            events += Acore::StringFormat("{{\"eventId\":{},\"revision\":{},\"attempt\":{},\"event\":\"{}\",\"from\":\"{}\",\"to\":\"{}\",\"at\":{},\"actor\":\"{}\",\"actorAccountId\":{},\"source\":\"{}\",\"reason\":\"{}\",\"operationId\":{}}}",
+                cursor,fields[1].Get<uint32>(),fields[2].Get<uint32>(),JsonEscape(fields[3].Get<std::string>()),
+                fields[4].Get<std::string>(),fields[5].Get<std::string>(),time,fields[7].Get<std::string>(),
+                fields[8].IsNull() ? "null" : std::to_string(fields[8].Get<uint32>()),fields[9].Get<std::string>(),
+                JsonEscape(fields[10].Get<std::string>()),fields[11].IsNull() ? "null" : '"' + JsonEscape(fields[11].Get<std::string>()) + '"');
+        }
+        else
+            handler->SendSysMessage(Acore::StringFormat("FF #{} event={} rev={} {} {} -> {} at={} actor={} source={} reason={} operation-id={}",
+                job.Id,cursor,fields[1].Get<uint32>(),fields[3].Get<std::string>(),fields[4].Get<std::string>(),
+                fields[5].Get<std::string>(),time,fields[7].Get<std::string>(),fields[9].Get<std::string>(),
+                fields[10].Get<std::string>(),fields[11].IsNull() ? "" : fields[11].Get<std::string>()));
+    } while (rows->NextRow());
+    if (options.Json)
+        handler->SendSysMessage(Acore::StringFormat("{{\"ok\":true,\"jobId\":{},\"historyComplete\":{},\"historyAvailableFrom\":{},\"hasMore\":{},\"nextBefore\":{},\"events\":[{}]}}",
+            job.Id,job.HistoryComplete ? "true" : "false",Timestamp(job.HistoryFrom),more ? "true" : "false",
+            more ? std::to_string(cursor) : "null",events));
+    else
+        handler->SendSysMessage(Acore::StringFormat("History complete={} availableFrom={} hasMore={} nextBefore={}",
+            job.HistoryComplete,Timestamp(job.HistoryFrom),more,more ? cursor : 0));
+
     return true;
 }
 
