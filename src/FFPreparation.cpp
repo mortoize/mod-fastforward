@@ -234,7 +234,7 @@ void ReplyJob(ChatHandler* handler, Job const& job, bool json)
     result += Acore::StringFormat("],\"destination\":\"{}\",\"homebind\":\"preserved\",\"relocationPending\":{}}},\"notes\":\"{}\",\"itemJournal\":[",
         CityArrival(plan.Travel.City).Name,job.State == "relocating" ? "true" : "false",JsonEscape(job.Report));
     first = true;
-    if (job.Id && job.State == "completed" && DatabaseReady)
+    if (job.Id && (job.State == "completed" || job.State == "relocating") && DatabaseReady)
     {
         auto* journal = Jobs.GetPreparedStatement(SelectItems);
         journal->SetData(0,job.Id);
@@ -2069,7 +2069,7 @@ void Prepare(Job& job, Player* player)
             // Same API as Playerbots' native talent switch/apply command. This
             // is intentionally after the character transaction's commit ACK.
             botAi->ResetStrategies();
-        ChatHandler(player->GetSession()).SendSysMessage("FastForward preparation completed and saved. Original equipment is in your mailbox.");
+        ChatHandler(player->GetSession()).SendSysMessage("FastForward preparation saved. Check ff status for pending travel. Original equipment is in your mailbox.");
         if (player->getClass() == CLASS_SHAMAN)
             ChatHandler(player->GetSession()).SendSysMessage("Retrieve any existing totem tools stored in your bank before combat. Full-bag class supplies were mailed; unique totems are not duplicated.");
         if (player->getClass() == CLASS_HUNTER)
@@ -2103,6 +2103,17 @@ void FinishRelocation(Job& job, Player* player)
     {
         // Never re-run gear if a post-commit blueprint is damaged.
         LOG_ERROR("module.fastforward", "Job {} relocation blueprint invalid; manual inspection required",job.Id);
+        return;
+    }
+    uint64 const storedHash = plan.Fingerprint;
+    HashPlan(plan);
+    if (storedHash != plan.Fingerprint || (plan.Travel.Relocate &&
+        (plan.Travel.Policy != 1 || plan.Travel.Race != player->getRace() ||
+            plan.Travel.City != LevelCapital(job.Preparation.Level,player->getRace()))))
+    {
+        std::string const error = "Saved travel blueprint differs from the committed character profile; manual inspection required.";
+        if (job.Error != error)
+            State(job,"relocating",error);
         return;
     }
     auto const city = plan.Travel.Relocate ? plan.Travel.City :

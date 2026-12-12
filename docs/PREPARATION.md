@@ -294,3 +294,24 @@ a separate coordinated step; this implementation does not modify a live stack.
 Talent data attribution: configured `Playerbots.PremadeSpec*` from
 [mod-playerbots](https://github.com/mod-playerbots/mod-playerbots), GPL-2.0-or-later.
 This fork retains upstream FastForward class spell data and author history.
+
+## Frozen travel package (blueprint v3)
+
+Optional `Preparation.Mounts` requires `Preparation.Riding`. `Preparation.TaxiNodes = "profile"`
+adds native faction-valid normal flight nodes through the target expansion, including the Blood Elf/Draenei
+starting islands at60. Spell-only, transport, enemy-faction and instance routes are excluded. Neutral Ebon
+Watch/Death's Rise/Shadow Vault remain ordinary nodes; Acherus is death-knight-only. Known nodes are preserved.
+Learning a route does not complete flight-master quests, change reputation or bypass phasing.
+
+`Preparation.Relocation = "level-capital"` sends level60 to Stormwind/Orgrimmar, level70 to Shattrath,
+and level80 to Dalaran. Homebind is preserved. Mounts are learned spells: a racial/class fast ground mount
+and normal faction flight at60, fast faction flight at70/80. Riding includes Cold Weather Flying at80.
+Rare raid, achievement and event reward mounts are not part of this package.
+
+Preview/status JSON includes exact mount spells, taxi node IDs, destination and `relocationPending`.
+Travel policy is frozen at submission. Account reservations bind race-dependent details on their matching
+first login, using the reserved policy rather than current settings. Existing v1/v2 jobs keep their legacy behavior.
+
+The character transaction saves the travel spells, taxi mask, destination and a durable `relocating` marker
+together with gear/mail. Relocation recovery never reapplies gear. Teleport rejection disconnects without
+saving the old location; the saved destination is used on reconnect. Completion is acknowledged after arrival.
