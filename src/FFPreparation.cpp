@@ -69,7 +69,7 @@ public:
     {
         if (!m_reconnecting)
             m_stmts.resize(StatementCount);
-        PrepareStatement(SelectAll, "SELECT id,request_id,payload,account_id,character_guid,class,level,gear,spec,state,error,report,UNIX_TIMESTAMP(created_at),blueprint FROM ff_preparation_jobs WHERE state IN ('queued','reserved','applying') ORDER BY id", CONNECTION_SYNCH);
+        PrepareStatement(SelectAll, "SELECT id,request_id,payload,account_id,character_guid,class,level,gear,spec,state,error,report,UNIX_TIMESTAMP(created_at),blueprint FROM ff_preparation_jobs WHERE state IN ('queued','reserved','applying','relocating') ORDER BY id", CONNECTION_SYNCH);
         PrepareStatement(SelectRequest, "SELECT id,request_id,payload,account_id,character_guid,class,level,gear,spec,state,error,report,UNIX_TIMESTAMP(created_at),blueprint FROM ff_preparation_jobs WHERE request_id=? OR id=CAST(? AS UNSIGNED) ORDER BY id LIMIT 1", CONNECTION_SYNCH);
         PrepareStatement(InsertJob, "INSERT INTO ff_preparation_jobs (request_id,payload,account_id,character_guid,class,level,gear,spec,state,issuer,blueprint,error,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,'','')", CONNECTION_SYNCH);
         PrepareStatement(BindJob, "UPDATE ff_preparation_jobs SET character_guid=?,state='queued',updated_at=CURRENT_TIMESTAMP WHERE id=? AND character_guid=0 AND state='reserved'", CONNECTION_SYNCH);
@@ -101,6 +101,9 @@ bool Enabled = false;
 bool AllowBots = false;
 bool SkipDeathKnightIntro = false;
 bool Riding = false;
+bool Mounts = false;
+bool TaxiProfile = false;
+bool Relocate = false;
 bool Gems = false;
 bool Enchants = false;
 bool OptimizeStats = true;
@@ -211,7 +214,25 @@ void ReplyJob(ChatHandler* handler, Job const& job, bool json)
         first = false;
         result += Acore::StringFormat("{{\"slot\":{},\"enchantmentSlot\":{},\"enchantment\":{},\"gem\":{}}}",enchant.Slot,enchant.EnchantmentSlot,enchant.Enchantment,enchant.Gem);
     }
-    result += Acore::StringFormat("],\"notes\":\"{}\",\"itemJournal\":[",JsonEscape(job.Report));
+    result += Acore::StringFormat("],\"travel\":{{\"policy\":{},\"riding\":{},\"mountSpells\":[",
+        plan.Travel.Policy,plan.Riding ? "true" : "false");
+    first = true;
+    for (auto spell : plan.Travel.Spells)
+    {
+        if (!first) result += ',';
+        first = false;
+        result += std::to_string(spell);
+    }
+    result += "],\"taxiNodes\":[";
+    first = true;
+    for (auto node : plan.Travel.Nodes)
+    {
+        if (!first) result += ',';
+        first = false;
+        result += std::to_string(node);
+    }
+    result += Acore::StringFormat("],\"destination\":\"{}\",\"homebind\":\"preserved\",\"relocationPending\":{}}},\"notes\":\"{}\",\"itemJournal\":[",
+        CityArrival(plan.Travel.City).Name,job.State == "relocating" ? "true" : "false",JsonEscape(job.Report));
     first = true;
     if (job.Id && job.State == "completed" && DatabaseReady)
     {
@@ -1070,6 +1091,10 @@ void CaptureConfiguration(Request const& request, Plan& plan)
     plan.SourceMask = PreRaidSources;
     plan.Riding = Riding;
     plan.SkipDeathKnightIntro = SkipDeathKnightIntro;
+    plan.Travel.Policy = 1;
+    plan.Travel.Mounts = Mounts;
+    plan.Travel.Taxis = TaxiProfile;
+    plan.Travel.Relocate = Relocate;
     plan.Gems = Gems;
     plan.Enchants = Enchants;
     plan.OptimizeStats = OptimizeStats;
@@ -1110,6 +1135,15 @@ void HashPlan(Plan& plan)
         add(plan.EnemyLevel); add(plan.HitTarget); add(plan.ExpertiseTarget); add(plan.DefenseTarget);
         add(plan.ActualHit); add(plan.ActualExpertise); add(plan.ActualDefense);
         for (auto const& enchant : plan.Enhancements) { add(enchant.Slot); add(enchant.EnchantmentSlot); add(enchant.Enchantment); add(enchant.Gem); }
+    }
+    if (plan.Version >= 3)
+    {
+        auto const& travel = plan.Travel;
+        add(travel.Policy); add(travel.Mounts); add(travel.Taxis); add(travel.Relocate);
+        add(travel.Race); add(uint8(travel.City)); add(travel.Spells.size());
+        for (auto spell : travel.Spells) add(spell);
+        add(travel.Nodes.size());
+        for (auto node : travel.Nodes) add(node);
     }
     plan.Fingerprint = hash;
 }
@@ -1460,12 +1494,66 @@ bool PlanEnhancements(Request const& request, Plan& plan, std::string& error)
     return true;
 }
 
+bool ResolveTravel(Request const& request, uint8 race, Plan& plan, std::string& error)
+{
+    auto& travel = plan.Travel;
+    if (plan.Version < 3 || !travel.Policy)
+        return true;
+    if (travel.Policy != 1 || !PlayableRace(race) || (travel.Mounts && !plan.Riding))
+    {
+        error = "Travel policy/race is invalid, or Mounts is enabled without Riding. No changes made.";
+        return false;
+    }
+    travel.Race = race;
+    travel.City = travel.Relocate ? LevelCapital(request.Level,race) : Capital::None;
+    travel.Spells = travel.Mounts ? ProfileMounts(request.Level,race,request.Specialization->Class) : std::vector<uint32>{};
+    for (auto spell : travel.Spells)
+        if (!sSpellMgr->GetSpellInfo(spell))
+        {
+            error = "A frozen profile mount spell is unavailable in this core's DBC.";
+            return false;
+        }
+    travel.Nodes.clear();
+    if (travel.Taxis)
+        for (uint32 id = 1; id <= TaxiMaskSize * 32; ++id)
+        {
+            auto const* node = sTaxiNodesStore.LookupEntry(id);
+            if (!node)
+                continue;
+            uint32 const field = (id - 1) / 32;
+            uint32 const bit = 1u << ((id - 1) % 32);
+            bool const native = sTaxiNodesMask[field] & bit;
+            bool const faction = (AllianceRace(race) ? sAllianceTaxiNodesMask[field] : sHordeTaxiNodesMask[field]) & bit;
+            if (ProfileTaxi(request.Level,id,node->map_id,native,faction,sOldContinentsNodesMask[field] & bit,
+                request.Specialization->Class))
+                travel.Nodes.push_back(id);
+        }
+    return true;
+}
+
+bool ValidateTravel(Request const& request, uint8 race, Plan const& plan, std::string& error)
+{
+    if (plan.Version < 3)
+        return true;
+    Plan expected = plan;
+    if (!ResolveTravel(request,race,expected,error))
+        return false;
+    auto const& first = plan.Travel;
+    auto const& second = expected.Travel;
+    if (first.Race != second.Race || first.City != second.City || first.Spells != second.Spells || first.Nodes != second.Nodes)
+    {
+        error = "Stored travel profile no longer matches the character race or native travel data. Create a new request.";
+        return false;
+    }
+    return true;
+}
+
 bool BuildPlan(Request const& request, uint8 race, Plan& plan, std::string& error, bool enhanced = false)
 {
     CaptureConfiguration(request,plan);
     if (enhanced)
         plan.Gems = plan.Enchants = true;
-    if (!PlanTalents(request,plan.Talents,error))
+    if (!ResolveTravel(request,race,plan,error) || !PlanTalents(request,plan.Talents,error))
         return false;
     ConfigureTargets(request,race,plan);
     if (!PlanEquipment(request,race,plan,error) || !PlanEnhancements(request,plan,error))
@@ -1482,6 +1570,8 @@ bool BuildPlan(Request const& request, uint8 race, Plan& plan, std::string& erro
 
 bool ValidateSnapshot(Request const& request, uint8 race, Plan const& plan, std::string& error)
 {
+    if (!ValidateTravel(request,race,plan,error))
+        return false;
     std::unordered_map<uint32,uint8> ranks;
     std::unordered_map<uint32,uint32> treePoints;
     if (plan.Talents.size() != request.Level - 9)
@@ -1751,7 +1841,14 @@ void Prepare(Job& job, Player* player)
         return;
     }
     if (completeReservation)
+    {
         FinalizeRatings(job.Preparation,plan);
+        if (!ResolveTravel(job.Preparation,player->getRace(),plan,error))
+        {
+            State(job,"failed",error);
+            return;
+        }
+    }
     if (plan.RequireStatCaps && !StatReady(plan))
     {
         State(job,"failed","Allowed source pool cannot meet all encounter stat goals with RequireStatCaps enabled.");
@@ -1925,13 +2022,23 @@ void Prepare(Job& job, Player* player)
     player->SetFullHealth();
     player->SetPower(POWER_MANA,player->GetMaxPower(POWER_MANA));
     player->SendTalentsInfoData(false);
+    for (auto spell : plan.Travel.Spells)
+        player->learnSpell(spell);
+    for (auto node : plan.Travel.Nodes)
+        player->m_taxi.SetTaximaskNode(node); // Validated 1..TaxiMaskSize*32 before mutation.
     player->SaveToDB(transaction,false,false);
-    WorldLocation const capital = player->GetTeamId() == TEAM_ALLIANCE ? WorldLocation(0,-8833.38f,628.62f,94.0f,1.0f) : WorldLocation(1,1569.59f,-4397.63f,16.05f,.54f);
-    if (skipIntro)
-        Player::SavePositionInDB(capital,player->GetTeamId() == TEAM_ALLIANCE ? 1519 : 1637,player->GetGUID(),transaction);
-    // The marker and every character/item/mail save are one transaction. This
-    // numeric internal id is never command text or SQL supplied by a caller.
-    transaction->Append("UPDATE ff_preparation_jobs SET state='completed',error='',plan_hash={},updated_at=CURRENT_TIMESTAMP WHERE id={} AND state='applying'",plan.Fingerprint,job.Id);
+    bool const relocation = plan.Travel.Relocate || skipIntro;
+    auto const city = plan.Travel.Relocate ? plan.Travel.City :
+        (player->GetTeamId() == TEAM_ALLIANCE ? Capital::Stormwind : Capital::Orgrimmar);
+    auto const arrival = CityArrival(city);
+    WorldLocation const capital(arrival.Map,arrival.X,arrival.Y,arrival.Z,arrival.O);
+    if (relocation)
+        Player::SavePositionInDB(capital,arrival.Zone,player->GetGUID(),transaction);
+    // Gear completion and destination are atomic. Relocating is durable and is
+    // never recovered as applying/queued; retries can only finish the journey.
+    std::string const savedState = relocation ? "relocating" : "completed";
+    transaction->Append("UPDATE ff_preparation_jobs SET state='{}',error='',plan_hash={},updated_at=CURRENT_TIMESTAMP WHERE id={} AND state='applying'",
+        savedState,plan.Fingerprint,job.Id);
     // A single bounded job is committed before returning to the world loop, so
     // a concurrent logout/autosave cannot save an uncommitted in-memory result.
     // The SOAP command itself has already returned its durable queued ACK.
@@ -1945,14 +2052,15 @@ void Prepare(Job& job, Player* player)
     verify->SetData(1,"0");
     auto committed = Jobs.Query(verify);
     auto const persistenceOutcome = ResolvePersistenceOutcome(saved,
-        committed && committed->Fetch()[9].Get<std::string>() == "completed");
+        committed && committed->Fetch()[9].Get<std::string>() == savedState);
     if (persistenceOutcome != PersistenceOutcome::Failed)
     {
         if (persistenceOutcome == PersistenceOutcome::CompletedDiagnosticWarning)
             LOG_ERROR("module", "FastForward: job {} character transaction committed, but diagnostic marker read failed or differed. Keeping confirmed completion; inspect database connectivity/marker without replaying the job.",job.Id);
         for (auto& delivery : deliveries)
             delivery->Publish();
-        job.State = "completed";
+        job.State = savedState;
+        job.Snapshot = EncodeBlueprint(plan);
         job.Error.clear();
         sCharacterCache->RefreshCacheEntry(player->GetGUID().GetCounter());
         auto* botAi = sPlayerbotsMgr.GetPlayerbotAI(player);
@@ -1968,10 +2076,17 @@ void Prepare(Job& job, Player* player)
             ChatHandler(player->GetSession()).SendSysMessage("Ammunition is equipped when present in your bags. If your bags were full, retrieve your class-supply mail before combat.");
         if (!StatReady(plan))
             ChatHandler(player->GetSession()).SendSysMessage("This source-correct set still has an encounter stat-cap shortfall. Check ff status for hit/expertise/defense targets; completion does not claim raid readiness.");
-        if (skipIntro)
+        if (relocation)
         {
-            player->SetPhaseMask(1,true);
-            player->TeleportTo(capital);
+            if (skipIntro)
+                player->SetPhaseMask(1,true);
+            // No access to player after TeleportTo: hooks may disconnect it.
+            if (!player->TeleportTo(capital))
+            {
+                LOG_ERROR("module.fastforward", "Job {} saved; relocation rejected. Reconnect at the saved destination.",job.Id);
+                if (auto* connected = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(job.Guid)))
+                    DiscardChanges(connected);
+            }
         }
     }
     else
@@ -1979,6 +2094,46 @@ void Prepare(Job& job, Player* player)
         State(job,"failed","Character transaction failed. Disconnected without saving. Inspect durable job state before retrying.");
         DiscardChanges(player);
     }
+}
+
+void FinishRelocation(Job& job, Player* player)
+{
+    Plan plan;
+    if (!DecodeBlueprint(job.Snapshot,plan))
+    {
+        // Never re-run gear if a post-commit blueprint is damaged.
+        LOG_ERROR("module.fastforward", "Job {} relocation blueprint invalid; manual inspection required",job.Id);
+        return;
+    }
+    auto const city = plan.Travel.Relocate ? plan.Travel.City :
+        (player->GetTeamId() == TEAM_ALLIANCE ? Capital::Stormwind : Capital::Orgrimmar);
+    auto const arrival = CityArrival(city);
+    if (player->IsBeingTeleported())
+        return;
+    if (player->GetMapId() == arrival.Map && player->GetDistance(arrival.X,arrival.Y,arrival.Z) < 30.0f)
+    {
+        // Read back completion before removing the retry entry from memory.
+        State(job,"completed");
+        auto* query = Jobs.GetPreparedStatement(SelectRequest);
+        query->SetData(0,job.Preparation.RequestId);
+        query->SetData(1,"0");
+        auto stored = Jobs.Query(query);
+        if (!stored || stored->Fetch()[9].Get<std::string>() != "completed")
+            job.State = "relocating";
+        return;
+    }
+    std::string error;
+    if (!Safe(player,job.Preparation,plan.SkipDeathKnightIntro,error))
+        return;
+    WorldLocation const destination(arrival.Map,arrival.X,arrival.Y,arrival.Z,arrival.O);
+    auto transaction = CharacterDatabase.BeginTransaction();
+    Player::SavePositionInDB(destination,arrival.Zone,player->GetGUID(),transaction);
+    auto persistence = CharacterDatabase.AsyncCommitTransaction(transaction);
+    if (!persistence.m_future.get())
+        return;
+    if (!player->TeleportTo(destination))
+        if (auto* connected = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(job.Guid)))
+            DiscardChanges(connected);
 }
 
 bool Ready(ChatHandler* handler, bool json)
@@ -2058,6 +2213,8 @@ std::string Describe(Request const& request, Plan const& plan)
         report += " Native Vanilla/TBC sources contain no DK sigil; ranged slot intentionally empty.";
     if (request.Specialization->Class == 7)
         report += " Existing unique totem tools in your bank must be retrieved before combat; they are not duplicated.";
+    report += Acore::StringFormat(" travel-policy={} riding={} mounts={} taxi-nodes={} destination={} homebind=preserved",
+        plan.Travel.Policy,plan.Riding,plan.Travel.Spells.size(),plan.Travel.Nodes.size(),CityArrival(plan.Travel.City).Name);
     return report;
 }
 
@@ -2109,7 +2266,7 @@ bool Submit(ChatHandler* handler, char const* args, bool reserve)
     HashPlan(plan);
     auto const queued = std::count_if(Active.begin(),Active.end(),[](auto const& entry)
     {
-        return entry.second.State == "queued" || entry.second.State == "reserved" || entry.second.State == "applying";
+        return IsPreparationActive(entry.second.State.c_str());
     });
     if (uint32(queued) >= MaxQueuedJobs)
     {
@@ -2118,7 +2275,7 @@ bool Submit(ChatHandler* handler, char const* args, bool reserve)
     }
     for (auto const& [id,job] : Active)
         if ((guid && job.Guid == guid || !guid && !job.Guid && job.Account == account && job.Preparation.Specialization->Class == request.Specialization->Class) &&
-            (job.State == "queued" || job.State == "reserved" || job.State == "applying"))
+            IsPreparationActive(job.State.c_str()))
         {
             Reply(handler,request.Json,false,"busy","An active request already owns this character/account-class. Cancel it or wait for completion.",id);
             return true;
@@ -2167,6 +2324,16 @@ public:
         AllowBots = sConfigMgr->GetOption<bool>("FastForward.Preparation.AllowBots",false);
         SkipDeathKnightIntro = sConfigMgr->GetOption<bool>("FastForward.Preparation.SkipDeathKnightIntro",false);
         Riding = sConfigMgr->GetOption<bool>("FastForward.Preparation.Riding",false);
+        Mounts = sConfigMgr->GetOption<bool>("FastForward.Preparation.Mounts",false);
+        auto const taxiMode = sConfigMgr->GetOption<std::string>("FastForward.Preparation.TaxiNodes","none");
+        auto const cityMode = sConfigMgr->GetOption<std::string>("FastForward.Preparation.Relocation","none");
+        TaxiProfile = taxiMode == "profile";
+        Relocate = cityMode == "level-capital";
+        if ((taxiMode != "none" && !TaxiProfile) || (cityMode != "none" && !Relocate) || (Mounts && !Riding))
+        {
+            Enabled = false;
+            LOG_ERROR("module.fastforward", "Invalid preparation travel configuration; check Riding/Mounts/TaxiNodes/Relocation");
+        }
         Gems = sConfigMgr->GetOption<bool>("FastForward.Preparation.Gems",false);
         Enchants = sConfigMgr->GetOption<bool>("FastForward.Preparation.Enchants",false);
         OptimizeStats = sConfigMgr->GetOption<bool>("FastForward.Preparation.OptimizeStats",true);
@@ -2254,6 +2421,16 @@ public:
                 State(job,"expired","New-character reservation expired before a matching first login.");
                 continue;
             }
+            if (job.State == "relocating" && job.Guid)
+            {
+                if (auto* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(job.Guid)))
+                {
+                    FinishRelocation(job,player);
+                    if (++count >= JobsPerTick)
+                        break;
+                }
+                continue;
+            }
             if (job.State != "queued" || !job.Guid)
                 continue;
             if (auto* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(job.Guid)))
@@ -2265,7 +2442,7 @@ public:
         }
         std::erase_if(Active,[](auto const& entry)
         {
-            return entry.second.State != "queued" && entry.second.State != "reserved" && entry.second.State != "applying";
+            return !IsPreparationActive(entry.second.State.c_str());
         });
     }
     void OnShutdown() override
@@ -2339,7 +2516,7 @@ bool Preview(ChatHandler* handler, char const* args)
         preview.Guid = guid;
         preview.Preparation = request;
         preview.State = "preview";
-        preview.Report = Describe(request,plan) + " Existing equipment will be mailed. Only active spec is replaced; no gold, taxis, reputation or homebind changes.";
+        preview.Report = Describe(request,plan) + " Existing equipment will be mailed. Only active spec is replaced. Travel follows the frozen profile; gold, reputation and homebind are preserved.";
         preview.Snapshot = EncodeBlueprint(plan);
         ReplyJob(handler,preview,request.Json);
     }
