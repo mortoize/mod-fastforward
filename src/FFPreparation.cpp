@@ -1513,6 +1513,17 @@ bool ResolveTravel(Request const& request, uint8 race, Plan& plan, std::string& 
             error = "A frozen profile mount spell is unavailable in this core's DBC.";
             return false;
         }
+    static std::unordered_set<uint32> const normalNodes = []
+    {
+        std::unordered_set<uint32> nodes;
+        for (auto const* path : sTaxiPathStore)
+            if (path->price)
+            {
+                nodes.insert(path->from);
+                nodes.insert(path->to);
+            }
+        return nodes;
+    }();
     travel.Nodes.clear();
     if (travel.Taxis)
         for (uint32 id = 1; id <= TaxiMaskSize * 32; ++id)
@@ -1525,7 +1536,7 @@ bool ResolveTravel(Request const& request, uint8 race, Plan& plan, std::string& 
             bool const native = sTaxiNodesMask[field] & bit;
             bool const faction = (AllianceRace(race) ? sAllianceTaxiNodesMask[field] : sHordeTaxiNodesMask[field]) & bit;
             if (ProfileTaxi(request.Level,id,node->map_id,native,faction,sOldContinentsNodesMask[field] & bit,
-                request.Specialization->Class))
+                request.Specialization->Class,normalNodes.contains(id)))
                 travel.Nodes.push_back(id);
         }
     return true;

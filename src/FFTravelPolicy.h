@@ -86,9 +86,13 @@ inline std::vector<uint32_t> ProfileMounts(uint8_t level, uint8_t race, uint8_t 
 }
 
 inline bool ProfileTaxi(uint8_t level, uint32_t node, uint32_t map, bool nativeNode,
-    bool nativeFaction, bool oldContinent, uint8_t classId)
+    bool nativeFaction, bool oldContinent, uint8_t classId, bool normalRoute)
 {
     if (!node || node > 448 || !nativeNode)
+        return false;
+    // Native masks also include unused/quest endpoints without outgoing paths.
+    // Normal routes touch a priced path; these are the ordinary free exceptions.
+    if (!normalRoute && node != 27 && !(classId == 11 && (node == 62 || node == 63)))
         return false;
     // These are ordinary neutral flight masters using the death-knight model.
     bool const neutralEbon = node == 305 || node == 325 || node == 333;

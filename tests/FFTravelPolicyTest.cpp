@@ -51,20 +51,20 @@ TEST(FFTravelPolicyTest, RacialAndClassMountsHaveNormalThenFastFactionFlight)
 
 TEST(FFTravelPolicyTest, TaxiProfilesRespectExpansionFactionAndSpecialNodeBoundaries)
 {
-    EXPECT_TRUE(ProfileTaxi(60, 94, 530, true, true, true, 1)); // Draenei starting island.
-    EXPECT_FALSE(ProfileTaxi(60, 100, 530, true, true, false, 1));
-    EXPECT_TRUE(ProfileTaxi(70, 100, 530, true, true, false, 1));
-    EXPECT_FALSE(ProfileTaxi(70, 310, 571, true, true, false, 1));
-    EXPECT_TRUE(ProfileTaxi(80, 310, 571, true, true, false, 1));
-    EXPECT_FALSE(ProfileTaxi(80, 310, 571, false, true, false, 1)); // Spell-only/unroutable.
-    EXPECT_FALSE(ProfileTaxi(80, 323, 571, true, false, false, 1)); // Enemy faction.
-    EXPECT_FALSE(ProfileTaxi(80, 315, 0, true, false, true, 1));
-    EXPECT_TRUE(ProfileTaxi(80, 315, 0, true, false, true, 6));
+    EXPECT_TRUE(ProfileTaxi(60, 94, 530, true, true, true, 1, true)); // Draenei starting island.
+    EXPECT_FALSE(ProfileTaxi(60, 100, 530, true, true, false, 1, true));
+    EXPECT_TRUE(ProfileTaxi(70, 100, 530, true, true, false, 1, true));
+    EXPECT_FALSE(ProfileTaxi(70, 310, 571, true, true, false, 1, true));
+    EXPECT_TRUE(ProfileTaxi(80, 310, 571, true, true, false, 1, true));
+    EXPECT_FALSE(ProfileTaxi(80, 310, 571, false, true, false, 1, true)); // Spell-only/unroutable.
+    EXPECT_FALSE(ProfileTaxi(80, 323, 571, true, false, false, 1, true)); // Enemy faction.
+    EXPECT_FALSE(ProfileTaxi(80, 315, 0, true, false, true, 1, true));
+    EXPECT_TRUE(ProfileTaxi(80, 315, 0, true, false, true, 6, true));
     for (uint32_t node : {305,325,333})
-        EXPECT_TRUE(ProfileTaxi(80, node, 571, true, false, false, 1));
-    EXPECT_FALSE(ProfileTaxi(80, 0, 0, true, true, true, 1));
-    EXPECT_FALSE(ProfileTaxi(80, 449, 0, true, true, true, 1));
-    EXPECT_FALSE(ProfileTaxi(80, 341, 603, true, true, false, 1));
+        EXPECT_TRUE(ProfileTaxi(80, node, 571, true, false, false, 1, true));
+    EXPECT_FALSE(ProfileTaxi(80, 0, 0, true, true, true, 1, true));
+    EXPECT_FALSE(ProfileTaxi(80, 449, 0, true, true, true, 1, true));
+    EXPECT_FALSE(ProfileTaxi(80, 341, 603, true, true, false, 1, true));
 }
 
 TEST(FFTravelPolicyTest, VersionThreeFreezesTravelAndLegacyBlueprintsKeepTravelDisabled)
@@ -124,4 +124,16 @@ TEST(FFTravelPolicyTest, RelocationRemainsActiveWithoutReapplyingGear)
     EXPECT_TRUE(IsPreparationActive("applying"));
     EXPECT_FALSE(IsPreparationActive("completed"));
     EXPECT_FALSE(IsPreparationActive("failed"));
+}
+
+TEST(FFTravelPolicyTest, NativeMasksDoNotAdmitQuestEndpointsOrOtherClassesDruidFlights)
+{
+    EXPECT_FALSE(ProfileTaxi(60, 143, 1, true, true, true, 1, false)); // Caverns quest arrival.
+    EXPECT_FALSE(ProfileTaxi(80, 359, 571, true, true, false, 1, false)); // Kraken bombing.
+    EXPECT_FALSE(ProfileTaxi(70, 104, 530, true, true, false, 1, false)); // Nagrand attack run.
+    EXPECT_TRUE(ProfileTaxi(60, 27, 1, true, true, true, 1, false)); // Rut'theran free flight.
+    EXPECT_FALSE(ProfileTaxi(60, 62, 1, true, true, true, 1, false));
+    EXPECT_TRUE(ProfileTaxi(60, 62, 1, true, true, true, 11, false));
+    EXPECT_TRUE(ProfileTaxi(60, 63, 1, true, true, true, 11, false));
+    EXPECT_FALSE(ProfileTaxi(60, 63, 1, true, false, true, 11, false)); // Enemy faction still denied.
 }

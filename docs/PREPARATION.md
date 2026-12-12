@@ -299,7 +299,9 @@ This fork retains upstream FastForward class spell data and author history.
 
 Optional `Preparation.Mounts` requires `Preparation.Riding`. `Preparation.TaxiNodes = "profile"`
 adds native faction-valid normal flight nodes through the target expansion, including the Blood Elf/Draenei
-starting islands at60. Spell-only, transport, enemy-faction and instance routes are excluded. Neutral Ebon
+starting islands at60. A normal node must touch a priced native route; the free Rut'theran route and
+class-restricted Moonglade druid routes are explicit exceptions. Spell-only and orphaned quest endpoints,
+transport, enemy-faction and instance routes are excluded. Neutral Ebon
 Watch/Death's Rise/Shadow Vault remain ordinary nodes; Acherus is death-knight-only. Known nodes are preserved.
 Learning a route does not complete flight-master quests, change reputation or bypass phasing.
 
