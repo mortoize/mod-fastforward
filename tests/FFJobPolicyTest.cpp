@@ -105,3 +105,24 @@ TEST(FFJobPolicy, GeneralListIncludesEveryOriginAndTerminalHistoryByDefault)
     for (auto const* state : {"completed","cancelled","expired"})
         EXPECT_FALSE(JobOpen(state)) << state;
 }
+
+TEST(FFJobPolicy, ManagementAccessProtectsUnboundForeignAndDeletedAccounts)
+{
+    EXPECT_TRUE(JobAccess(true,false,false,false,false,false));
+    EXPECT_FALSE(JobAccess(false,false,false,true,true,true));
+    EXPECT_TRUE(JobAccess(false,true,false,false,true,false));
+    EXPECT_TRUE(JobAccess(false,false,true,true,true,false));
+    EXPECT_TRUE(JobAccess(false,false,true,false,true,true));
+    EXPECT_FALSE(JobAccess(false,false,true,false,true,false));
+    EXPECT_FALSE(JobAccess(false,false,true,false,false,true));
+    EXPECT_TRUE(JobAccess(false,true,true,false,false,false));
+}
+
+TEST(FFJobPolicy, DeletedOrReusedGuidCannotTransferOriginalBinding)
+{
+    EXPECT_TRUE(BindingIdentity(7,5,1000,7,5,1000));
+    EXPECT_FALSE(BindingIdentity(7,5,1000,7,5,1001));
+    EXPECT_FALSE(BindingIdentity(7,5,1000,8,5,1000));
+    EXPECT_FALSE(BindingIdentity(7,5,1000,7,2,1000));
+    EXPECT_FALSE(BindingIdentity(7,5,0,7,5,0));
+}

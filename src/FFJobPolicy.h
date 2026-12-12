@@ -56,6 +56,24 @@ inline bool FirstLoginMatches(uint32_t account, uint8_t playerClass, uint32_t pl
     return played == 0 && account == reservedAccount && playerClass == reservedClass;
 }
 
+inline bool JobAccess(bool console, bool administrator, bool bound, bool owner,
+    bool accountExists, bool higherSecurity)
+{
+    if (console)
+        return true;
+
+    if (!bound)
+        return administrator;
+
+    return owner || (accountExists ? higherSecurity : administrator);
+}
+
+inline bool BindingIdentity(uint32_t account, uint8_t playerClass, uint64_t birth,
+    uint32_t currentAccount, uint8_t currentClass, uint64_t currentBirth)
+{
+    return birth && account == currentAccount && playerClass == currentClass && birth == currentBirth;
+}
+
 inline uint32_t JobNumber(std::string const& text)
 {
     uint32_t result = 0;
