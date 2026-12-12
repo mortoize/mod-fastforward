@@ -55,7 +55,7 @@ namespace
 {
 enum Statements : uint32
 {
-    SelectAll, SelectRequest, InsertJob, BindJob, UpdateState, CancelJob, ResetInterrupted, UpdatePlan, SelectItems, StatementCount
+    SelectAll, SelectRequest, InsertJob, BindJob, UpdateState, CancelJob, ResetInterrupted, UpdatePlan, SelectItems, UpdateRelocation, StatementCount
 };
 
 class Connection final : public MySQLConnection
@@ -73,10 +73,11 @@ public:
         PrepareStatement(SelectRequest, "SELECT id,request_id,payload,account_id,character_guid,class,level,gear,spec,state,error,report,UNIX_TIMESTAMP(created_at),blueprint FROM ff_preparation_jobs WHERE request_id=? OR id=CAST(? AS UNSIGNED) ORDER BY id LIMIT 1", CONNECTION_SYNCH);
         PrepareStatement(InsertJob, "INSERT INTO ff_preparation_jobs (request_id,payload,account_id,character_guid,class,level,gear,spec,state,issuer,blueprint,error,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,'','')", CONNECTION_SYNCH);
         PrepareStatement(BindJob, "UPDATE ff_preparation_jobs SET character_guid=?,state='queued',updated_at=CURRENT_TIMESTAMP WHERE id=? AND character_guid=0 AND state='reserved'", CONNECTION_SYNCH);
-        PrepareStatement(UpdateState, "UPDATE ff_preparation_jobs SET state=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND state <> 'completed'", CONNECTION_SYNCH);
+        PrepareStatement(UpdateState, "UPDATE ff_preparation_jobs SET state=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND state NOT IN ('completed','relocating')", CONNECTION_SYNCH);
         PrepareStatement(CancelJob, "UPDATE ff_preparation_jobs SET state='cancelled',error='',updated_at=CURRENT_TIMESTAMP WHERE id=? AND state IN ('queued','reserved')", CONNECTION_SYNCH);
         PrepareStatement(ResetInterrupted, "UPDATE ff_preparation_jobs SET state='queued',error='Recovered after worldserver restart',updated_at=CURRENT_TIMESTAMP WHERE state='applying'", CONNECTION_SYNCH);
         PrepareStatement(UpdatePlan, "UPDATE ff_preparation_jobs SET report=?,plan_hash=?,blueprint=? WHERE id=? AND state='queued'", CONNECTION_SYNCH);
+        PrepareStatement(UpdateRelocation, "UPDATE ff_preparation_jobs SET state=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND state='relocating'", CONNECTION_SYNCH);
         PrepareStatement(SelectItems, "SELECT item_guid,item_entry,slot,origin FROM ff_preparation_items WHERE job_id=? ORDER BY origin,slot,item_guid", CONNECTION_SYNCH);
     }
 };
@@ -278,13 +279,28 @@ Job ReadJob(Field* fields)
 
 void State(Job& job, std::string const& state, std::string const& error = {})
 {
-    auto* statement = Jobs.GetPreparedStatement(UpdateState);
+    auto* statement = Jobs.GetPreparedStatement(job.State == "relocating" ? UpdateRelocation : UpdateState);
     statement->SetData(0, state);
     statement->SetData(1, error);
     statement->SetData(2, job.Id);
     Jobs.DirectExecute(statement);
     job.State = state;
     job.Error = error;
+    if (state == "failed")
+    {
+        // A lost commit response must not overwrite an already durable gear
+        // completion/relocation marker. Recover it as read-only state, then let
+        // the failure path disconnect without publishing unconfirmed memory.
+        auto* query = Jobs.GetPreparedStatement(SelectRequest);
+        query->SetData(0,job.Preparation.RequestId);
+        query->SetData(1,"0");
+        if (auto stored = Jobs.Query(query))
+        {
+            auto recovered = ReadJob(stored->Fetch());
+            if (recovered.State == "completed" || recovered.State == "relocating")
+                job = std::move(recovered);
+        }
+    }
 }
 
 void LoadJobs()
