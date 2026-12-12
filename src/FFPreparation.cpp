@@ -59,7 +59,7 @@ enum Statements : uint32
     SelectAll, SelectRequest, InsertJob, UpdateState, SelectItems,
     SelectPage, SelectReserved, SelectIdentity, SelectInterrupted, SelectHealth,
     InsertEvent, InsertCreatedEvent, InsertCreatedLock, InsertLock, DeleteLock,
-    SelectOperation, SelectHistory, CountItems, StatementCount
+    SelectOperation, SelectHistory, CountItems, CountTarget, StatementCount
 };
 
 // The first fourteen columns retain the original decoder/diagnostic ordering.
@@ -130,6 +130,8 @@ public:
         PrepareStatement(InsertLock, "INSERT INTO ff_preparation_target_locks (target_key,job_id) VALUES (?,?)",
             CONNECTION_BOTH);
         PrepareStatement(DeleteLock, "DELETE FROM ff_preparation_target_locks WHERE job_id=?", CONNECTION_BOTH);
+        PrepareStatement(CountTarget,
+            "SELECT COUNT(*) FROM ff_preparation_target_locks WHERE target_key=? AND job_id<>?",CONNECTION_SYNCH);
         PrepareStatement(CountItems, "SELECT COUNT(*) FROM ff_preparation_items WHERE job_id=?", CONNECTION_SYNCH);
         PrepareStatement(SelectItems, "SELECT item_guid,item_entry,slot,origin FROM ff_preparation_items WHERE job_id=? ORDER BY origin,slot,item_guid", CONNECTION_SYNCH);
         PrepareStatement(SelectOperation,
@@ -284,14 +286,27 @@ bool HasItems(Job const& job)
 
 bool UnusedProof(Job const& job)
 {
-    return JobUnusedProof(job.State,job.Used,job.HistoryComplete,HasItems(job));
+    return job.State == "failed" && !JobUsed(job.State,job.Used) && job.HistoryComplete &&
+        JobUnusedProof(job.State,job.Used,job.HistoryComplete,HasItems(job));
 }
+
+bool FreeTarget(Job const& job)
+{
+    auto* query = Jobs.GetPreparedStatement(CountTarget);
+    query->SetData(0,job.Guid ? "c:" + std::to_string(job.Guid) :
+        "r:" + std::to_string(job.Account) + ':' + std::to_string(job.Class));
+    query->SetData(1,job.Id);
+    auto row = Jobs.Query(query);
+    return row && row->Fetch()[0].Get<uint64>() == 0;
+}
+
+bool RetryProof(Job const& job);
 
 bool RestoreProof(Job const& job)
 {
     Blueprint plan;
     return job.State == "expired" && !job.Guid && !job.Used && job.Origin == "reservation" &&
-        !HasItems(job) && DecodeBlueprint(job.Snapshot,plan) && plan.Equipment.empty();
+        !HasItems(job) && FreeTarget(job) && DecodeBlueprint(job.Snapshot,plan) && plan.Equipment.empty();
 }
 
 std::string JobMetadata(Job const& job)
@@ -406,7 +421,7 @@ void ReplyJob(ChatHandler* handler, Job const& job, bool json, std::string const
     result += "]," + JobMetadata(job) + Acore::StringFormat(
         ",\"operationId\":\"{}\",\"blueprintVersion\":{},\"canCancel\":{},\"canRetry\":{},\"canRestore\":{}}}",
         JsonEscape(operation),snapshot ? plan.Version : 0,(CanCancel(job.State) || UnusedProof(job)) ? "true" : "false",
-        UnusedProof(job) ? "true" : "false",RestoreProof(job) ? "true" : "false");
+        RetryProof(job) ? "true" : "false",RestoreProof(job) ? "true" : "false");
     handler->SendSysMessage(result);
 }
 
@@ -607,6 +622,11 @@ bool Identity(Job const& job, Player* player = nullptr)
         fields[1].Get<uint8>(),fields[2].Get<uint64>()) && (!player || (player->GetSession()->GetAccountId() ==
             job.Account &&
         player->getClass() == job.Class && player->GetGUID().GetCounter() == job.Guid));
+}
+
+bool RetryProof(Job const& job)
+{
+    return UnusedProof(job) && Identity(job) && FreeTarget(job);
 }
 
 void ExpandLoot(uint32 lootId, LootTable const& table, LootTable const& references, uint8 expansion, uint8 source, uint16 mode, std::unordered_set<uint32>& visited, uint32 onlyItem = 0)
@@ -3030,7 +3050,7 @@ bool Mutate(ChatHandler* handler, char const* args, std::string const& action)
     bool const unused = UnusedProof(job);
     bool const restore = RestoreProof(job);
     bool const allowed = action == "cancel" ? CanCancel(job.State) || unused :
-        action == "retry" ? unused && Identity(job) : restore;
+        action == "retry" ? RetryProof(job) : restore;
     if (!allowed)
     {
         Reply(handler,options.Json,false,"invalid",

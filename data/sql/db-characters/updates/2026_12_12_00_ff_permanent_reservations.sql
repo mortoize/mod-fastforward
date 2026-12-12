@@ -1,4 +1,5 @@
 -- Additive, rerunnable lifecycle migration. Existing preparations and item journals are retained.
+DROP PROCEDURE IF EXISTS `ff_upgrade_permanent_reservations`;
 DELIMITER $$
 CREATE PROCEDURE `ff_upgrade_permanent_reservations`()
 BEGIN
@@ -58,13 +59,17 @@ START TRANSACTION;
 -- Explicit updated_at assignment preserves the original ON UPDATE timestamp during the backfill.
 UPDATE `ff_preparation_jobs` SET
     `origin_kind` = CASE
-        WHEN `payload` REGEXP '^[0-9]+:[0-9]+:(60|70|80):(normal|heroic|pre-raid):[0-9]+:[a-z-]+:[a-z-]+$'
+        WHEN `payload` REGEXP '^[0-9]+:[0-9]+:(60|70|80):(normal|heroic|pre-raid):[0-9]+:[a-z-]+:[a-z-]*$'
             AND CAST(SUBSTRING_INDEX(`payload`, ':', 1) AS UNSIGNED) = `account_id`
             AND CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(`payload`, ':', 3), ':', -1) AS UNSIGNED) = `level`
             AND CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(`payload`, ':', 5), ':', -1) AS UNSIGNED) = `class`
             AND SUBSTRING_INDEX(SUBSTRING_INDEX(`payload`, ':', 6), ':', -1) = `spec`
-            AND SUBSTRING_INDEX(SUBSTRING_INDEX(`payload`, ':', 4), ':', -1) =
-                CASE `gear` WHEN 0 THEN 'normal' WHEN 1 THEN 'heroic' WHEN 2 THEN 'pre-raid' ELSE '?' END
+            AND `payload` = CONCAT(`account_id`, ':',
+                CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(`payload`, ':', 2), ':', -1) AS UNSIGNED), ':',
+                `level`, ':', CASE `gear` WHEN 0 THEN 'normal' WHEN 1 THEN 'heroic'
+                    WHEN 2 THEN 'pre-raid' ELSE '?' END, ':', `class`, ':', `spec`, ':',
+                IF(`gear` = 2, CASE `level` WHEN 80 THEN 'icc' WHEN 70 THEN 'karazhan'
+                    WHEN 60 THEN 'molten-core' ELSE '?' END, ''))
         THEN IF(CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(`payload`, ':', 2), ':', -1) AS UNSIGNED) = 0,
             'reservation', IF(CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(`payload`, ':', 2), ':', -1) AS UNSIGNED)
                 = `character_guid`, 'apply', 'unknown'))
