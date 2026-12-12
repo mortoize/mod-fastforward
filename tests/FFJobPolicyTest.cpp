@@ -126,3 +126,40 @@ TEST(FFJobPolicy, DeletedOrReusedGuidCannotTransferOriginalBinding)
     EXPECT_FALSE(BindingIdentity(7,5,1000,7,2,1000));
     EXPECT_FALSE(BindingIdentity(7,5,0,7,5,0));
 }
+
+TEST(FFJobPolicy, BlockedRelocationCannotStarveLaterJobsInTheSamePage)
+{
+    std::map<uint32_t,std::string> jobs{{10,"relocating"},{20,"queued"},{30,"queued"}};
+    uint32_t cursor = 0;
+    std::vector<std::string> visited;
+    auto process = [&visited](std::string const& state)
+    {
+        visited.push_back(state);
+        return true; // A relocation attempt uses the one-job budget even while still pending.
+    };
+    ProcessWorkerWindow(jobs,cursor,1,process);
+    EXPECT_EQ(cursor,10u);
+    ASSERT_EQ(visited.size(),1u);
+    EXPECT_EQ(visited[0],"relocating");
+    // The repository's exclusive id>cursor page resumes at the first unvisited job.
+    std::map<uint32_t,std::string> next(jobs.upper_bound(cursor),jobs.end());
+    ProcessWorkerWindow(next,cursor,1,process);
+    EXPECT_EQ(cursor,20u);
+    ASSERT_EQ(visited.size(),2u);
+    EXPECT_EQ(visited[1],"queued");
+}
+
+TEST(FFJobPolicy, OfflineOrBusyCandidatesDoNotSpendExecutionBudget)
+{
+    std::map<uint32_t,bool> jobs{{10,false},{20,false},{30,true},{40,true}};
+    uint32_t cursor = 0;
+    std::vector<uint32_t> attempted;
+    uint32_t sequence = 0;
+    ProcessWorkerWindow(jobs,cursor,1,[&attempted,&sequence](bool ready)
+    {
+        attempted.push_back(++sequence);
+        return ready;
+    });
+    EXPECT_EQ(cursor,30u);
+    EXPECT_EQ(attempted,(std::vector<uint32_t>{1,2,3}));
+}

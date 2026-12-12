@@ -74,6 +74,20 @@ inline bool BindingIdentity(uint32_t account, uint8_t playerClass, uint64_t birt
     return birth && account == currentAccount && playerClass == currentClass && birth == currentBirth;
 }
 
+// Advance only over candidates actually visited. A rate-limited or blocked
+// relocation must not skip the rest of the fetched page on every wraparound.
+template<class Jobs, class Process>
+void ProcessWorkerWindow(Jobs& jobs, uint32_t& cursor, uint32_t budget, Process process)
+{
+    uint32_t processed = 0;
+    for (auto& [id,job] : jobs)
+    {
+        cursor = id;
+        if (process(job) && ++processed >= budget)
+            break;
+    }
+}
+
 inline uint32_t JobNumber(std::string const& text)
 {
     uint32_t result = 0;

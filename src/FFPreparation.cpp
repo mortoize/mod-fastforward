@@ -604,7 +604,6 @@ void LoadJobs()
     do
     {
         auto job = ReadJob(result->Fetch());
-        WorkerCursor = job.Id;
         Active.emplace(job.Id,std::move(job));
     } while (result->NextRow());
 }
@@ -2826,8 +2825,7 @@ public:
             return;
         Tick = 0;
         LoadJobs();
-        uint32 count = 0;
-        for (auto& [id,job] : Active)
+        ProcessWorkerWindow(Active,WorkerCursor,JobsPerTick,[](Job& job)
         {
             auto* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(job.Guid));
             if (!job.Preparation.Specialization || !Identity(job,player))
@@ -2836,19 +2834,18 @@ public:
                     "nproven. Manual inspection required.";
                 if (job.Error != message)
                     State(job,job.State == "relocating" ? "relocating" : "failed",message);
-                continue;
+                return false;
             }
             if (!player)
-                continue;
+                return false;
 
             if (job.State == "relocating")
                 FinishRelocation(job,player);
             else if (job.State == "queued")
                 Prepare(job,player);
 
-            if (job.State != "queued" && ++count >= JobsPerTick)
-                break;
-        }
+            return job.State != "queued";
+        });
         Active.clear();
     }
     void OnShutdown() override
