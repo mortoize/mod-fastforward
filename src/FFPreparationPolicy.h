@@ -1,6 +1,8 @@
 #ifndef FF_PREPARATION_POLICY_H
 #define FF_PREPARATION_POLICY_H
 
+#include "FFTravelPolicy.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -72,7 +74,7 @@ struct PlannedItem { uint8_t Slot; uint32_t Entry; uint8_t Source; };
 struct PlannedEnhancement { uint8_t Slot; uint8_t EnchantmentSlot; uint32_t Enchantment; uint32_t Gem; };
 struct Blueprint
 {
-    uint8_t Version = 2;
+    uint8_t Version = 3;
     std::vector<TalentStep> Talents;
     std::vector<PlannedItem> Equipment;
     uint32_t ItemCap = 0;
@@ -94,6 +96,7 @@ struct Blueprint
     uint32_t ActualExpertise = 0;
     uint32_t ActualDefense = 0;
     std::vector<PlannedEnhancement> Enhancements;
+    TravelPlan Travel;
     uint64_t Fingerprint = 0;
 };
 
@@ -115,6 +118,17 @@ inline std::string EncodeBlueprint(Blueprint const& plan)
         for (auto const& enhancement : plan.Enhancements)
             result << ' ' << unsigned(enhancement.Slot) << ' ' << unsigned(enhancement.EnchantmentSlot) << ' ' << enhancement.Enchantment << ' ' << enhancement.Gem;
     }
+    if (plan.Version >= 3)
+    {
+        auto const& travel = plan.Travel;
+        result << ' ' << unsigned(travel.Policy) << ' ' << travel.Mounts << ' ' << travel.Taxis << ' ' << travel.Relocate
+            << ' ' << unsigned(travel.Race) << ' ' << unsigned(travel.City) << ' ' << travel.Spells.size();
+        for (auto spell : travel.Spells)
+            result << ' ' << spell;
+        result << ' ' << travel.Nodes.size();
+        for (auto node : travel.Nodes)
+            result << ' ' << node;
+    }
     result << ' ' << plan.Fingerprint;
     return result.str();
 }
@@ -134,7 +148,7 @@ inline bool DecodeBlueprint(std::string const& text, Blueprint& plan)
         return parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size() && value <= maximum;
     };
     uint64_t version, cap, sources, riding, skip, count;
-    if (!read(2,version) || !version || !read(1000,cap) || !cap || !read(31,sources) || !read(1,riding) || !read(1,skip))
+    if (!read(3,version) || !version || !read(1000,cap) || !cap || !read(31,sources) || !read(1,riding) || !read(1,skip))
         return false;
     plan.ItemCap = uint32_t(cap);
     plan.SourceMask = uint8_t(sources);
@@ -184,6 +198,37 @@ inline bool DecodeBlueprint(std::string const& text, Blueprint& plan)
                 return false;
             plan.Enhancements.push_back({uint8_t(slot),uint8_t(enchantmentSlot),uint32_t(id),uint32_t(gem)});
         }
+    }
+    if (version >= 3)
+    {
+        uint64_t policy, mounts, taxis, relocate, race, city;
+        if (!read(1,policy) || !read(1,mounts) || !read(1,taxis) || !read(1,relocate) ||
+            !read(11,race) || (race && !PlayableRace(uint8_t(race))) || !read(4,city) || !read(16,count))
+            return false;
+        auto& travel = plan.Travel;
+        travel.Policy = uint8_t(policy); travel.Mounts = mounts; travel.Taxis = taxis;
+        travel.Relocate = relocate; travel.Race = uint8_t(race); travel.City = Capital(city);
+        std::set<uint32_t> spells;
+        for (uint64_t i = 0; i < count; ++i)
+        {
+            uint64_t spell;
+            if (!read(UINT32_MAX,spell) || !spell || !spells.insert(uint32_t(spell)).second)
+                return false;
+            travel.Spells.push_back(uint32_t(spell));
+        }
+        if (!read(448,count))
+            return false;
+        std::set<uint32_t> nodes;
+        for (uint64_t i = 0; i < count; ++i)
+        {
+            uint64_t node;
+            if (!read(448,node) || !node || !nodes.insert(uint32_t(node)).second)
+                return false;
+            travel.Nodes.push_back(uint32_t(node));
+        }
+        if ((!policy && (mounts || taxis || relocate || race || city || !spells.empty() || !nodes.empty())) ||
+            (!mounts && !spells.empty()) || (!taxis && !nodes.empty()) || (!relocate && city))
+            return false;
     }
     if (!read(UINT64_MAX,plan.Fingerprint))
         return false;

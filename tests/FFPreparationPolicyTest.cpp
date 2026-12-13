@@ -315,6 +315,7 @@ TEST(FFPreparationPolicy, BearNeverReceivesParryBlockOrDefensePriority)
 TEST(FFPreparationPolicy, DurableBlueprintPreservesExactQueuedPlanAndPolicy)
 {
     Blueprint before;
+    before.Version = 2;
     before.ItemCap = 264;
     before.SourceMask = Normal|Heroic|Craft|Vendor;
     before.Riding = true;

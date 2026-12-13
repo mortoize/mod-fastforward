@@ -149,6 +149,78 @@ shortfall, never a claim that the character is raid ready. `RequireStatCaps=1`
 rejects such a job; the default permits a usable source-correct set with warnings.
 This is a deterministic preparation baseline rather than a raid-buff/BiS simulator.
 
+## Reservation management
+
+Apply both additive scripts in `data/sql/db-characters/updates/` in filename order.
+Never reimport base SQL into a populated server. The lifecycle migration is
+rerunnable and preserves legacy created/updated timestamps, states, blueprints,
+characters, mail and item journals. Each legacy row receives one `legacy_snapshot`
+event with partial-history metadata. Unknown historical timestamps stay null.
+Existing `expired` rows are not revived automatically.
+
+```text
+ff list
+ff list --state open --limit 20
+ff list --account ACCOUNT --kind reservation --format json
+ff list --state all --before 123 --class priest
+ff status --job-id 12 --format json
+ff status --request-id my-key --format json
+ff history --job-id 12 --limit 20 --format json
+ff delete --job-id 12 --reason "wrong profile"
+ff retry --job-id 12 --operation-id retry-12-001
+ff restore --job-id 1 --operation-id restore-1-001
+```
+
+The default general list includes every accessible account, origin and state,
+including completed, cancelled, failed and legacy expired records. It shows IDs,
+request IDs, account names and IDs, target profiles/characters, timestamps and
+wait/error reasons. Optional filters: account (name or ID), character (name or
+GUID), class (name or ID), kind (reservation/apply/unknown) and state (all/open or
+an exact state). Default page size 20, maximum 100; descending IDs and exclusive
+`--before` cursors provide stable pagination. Summary counts obey the same ACL
+and filters, independently of the page cursor. History uses descending event-ID
+pages, each containing the timestamp, actor/source, state change and reason.
+UTC timestamps use ISO 8601. Deleted names fall back to historical names/IDs.
+
+Status retains existing JSON fields and adds lifecycle timestamps, revision,
+attemptCount, used, neverExpires, null expiresAt, action availability and history
+completeness. `relocating` already means consumed: its character/items/mail,
+used marker and audit event committed in one native character transaction.
+Restart recovery resumes travel without granting equipment again. Binding
+checks GUID, account, class and original character creation time to prevent GUID
+reuse. Unproven legacy bindings require manual inspection.
+
+`delete`, `cancel` and `canceljob` perform logical cancellation and retain the
+request ID, row and history. Cancelled requests cannot be consumed. Applying,
+relocating and completed jobs cannot be cancelled as unused. Retry requires a
+failed job with complete audit, no successful commit and no item journal, plus
+its original target identity. Restore requires an unbound, unused legacy expired
+reservation with a valid frozen reservation blueprint and an available account/
+class slot; it preserves the original createdAt and v1/v2/v3 plan. Restore does
+not upgrade old travel packages. No history or reservation is purged automatically.
+
+Console/SOAP retry and restore require an ASCII `--operation-id`; in-game GMs
+receive a generated key. Repeated accepted operation IDs return the same job;
+reuse with another action/target/reason/actor is rejected. Cancellation accepts
+an optional operation ID and repeated cancellation does not add another event.
+Legacy positional references still work when unambiguous. A numeric request ID
+colliding with another job ID returns `AMBIGUOUS_REFERENCE`; typed selectors
+resolve the intended row. New submissions still require console/SOAP request IDs.
+
+Management reads and cancellation remain available with preparation disabled or
+its planning catalog unavailable, provided the lifecycle schema is healthy.
+Unbound reservations require administrator access; bound jobs retain owner/core
+security checks. Console and SOAP are recorded accurately as `console_or_soap`
+with unknown actor account; in-game operations record the actual admin account.
+DB/audit/slot conflicts cannot produce a successful mutation response. Accepted
+state changes, audit revisions and target locks share a transaction.
+
+For rollback to a pre-lifecycle image, set effective
+`FastForward.Preparation.Enable=0` **before** starting it. Old binaries would
+expire aged reservations and cannot maintain new audit/target locks. Keep the
+additive tables and data. A parked realm needs its own migration before enabling
+this version. Do not restore a full character DB just to roll back the binary.
+
 ## Jobs and preservation
 
 An apply request first builds a complete plan and durably queues it. Offline
@@ -157,8 +229,8 @@ outside instances, with no taxi/transport/teleport, trade or open loot. Active
 Dungeon Master and Roguelike runs also block preparation while temporarily
 outside the map. Bots are excluded by default. Level reductions are rejected;
 use a new character for lower-level tests. A reservation matches the exact
-account and class, in job order, on first login only, and expires after the
-configured interval.
+account and class on first login only. Reservations never expire; they remain
+until consumed or manually cancelled, across restarts and configuration reloads.
 
 `AllowBots=1` permits managed alt bots; autonomous random bots remain excluded
 because their factory owns progression. After a successful character commit,
@@ -175,7 +247,12 @@ Every queued job stores a versioned immutable blueprint with its exact talent
 and gear plan, cap, source-family policy and utility choices. Reload affects new
 requests. A reservation freezes talents/policy first and resolves race-dependent
 gear at the matching first login. Existing saved plans are revalidated, never
-silently rebuilt from changed templates. The queue is bounded by MaxQueuedJobs.
+silently rebuilt from changed templates. Dormant reservations and queued backlog
+remain in the database. `MaxLoadedJobs=128` bounds the rotating resident worker
+window (range 1..10000, invalid values fall back to 128). `MaxQueuedJobs` is a
+deprecated fallback alias with these new resident-window semantics; the new key
+wins when present. `JobsPerSecond=1` remains the execution rate. Offline and busy
+earlier jobs cannot monopolize the worker window. `ReservationMinutes` is retired.
 
 The same request ID and payload returns the existing job after a retry, even
 after a worldserver restart. A changed payload with that ID is rejected. Another
@@ -294,3 +371,26 @@ a separate coordinated step; this implementation does not modify a live stack.
 Talent data attribution: configured `Playerbots.PremadeSpec*` from
 [mod-playerbots](https://github.com/mod-playerbots/mod-playerbots), GPL-2.0-or-later.
 This fork retains upstream FastForward class spell data and author history.
+
+## Frozen travel package (blueprint v3)
+
+Optional `Preparation.Mounts` requires `Preparation.Riding`. `Preparation.TaxiNodes = "profile"`
+adds native faction-valid normal flight nodes through the target expansion, including the Blood Elf/Draenei
+starting islands at60. A normal node must touch a priced native route; the free Rut'theran route and
+class-restricted Moonglade druid routes are explicit exceptions. Spell-only and orphaned quest endpoints,
+transport, enemy-faction and instance routes are excluded. Neutral Ebon
+Watch/Death's Rise/Shadow Vault remain ordinary nodes; Acherus is death-knight-only. Known nodes are preserved.
+Learning a route does not complete flight-master quests, change reputation or bypass phasing.
+
+`Preparation.Relocation = "level-capital"` sends level60 to Stormwind/Orgrimmar, level70 to Shattrath,
+and level80 to Dalaran. Homebind is preserved. Mounts are learned spells: a racial/class fast ground mount
+and normal faction flight at60, fast faction flight at70/80. Riding includes Cold Weather Flying at80.
+Rare raid, achievement and event reward mounts are not part of this package.
+
+Preview/status JSON includes exact mount spells, taxi node IDs, destination and `relocationPending`.
+Travel policy is frozen at submission. Account reservations bind race-dependent details on their matching
+first login, using the reserved policy rather than current settings. Existing v1/v2 jobs keep their legacy behavior.
+
+The character transaction saves the travel spells, taxi mask, destination and a durable `relocating` marker
+together with gear/mail. Relocation recovery never reapplies gear. Teleport rejection disconnects without
+saving the old location; the saved destination is used on reconnect. Completion is acknowledged after arrival.

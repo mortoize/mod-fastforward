@@ -39,12 +39,21 @@ FastForward.Preparation.AllowBots = 0
 # Number of successful/failed online jobs processed per second (1..10).
 # Offline or temporarily busy characters remain queued without SQL polling.
 FastForward.Preparation.JobsPerSecond = 1
-FastForward.Preparation.MaxQueuedJobs = 128
-FastForward.Preparation.ReservationMinutes = 60
+# Resident worker window, independent of durable reservation/backlog size.
+# Range: 1..10000; invalid values fall back to 128.
+# Default: 128. MaxQueuedJobs is a deprecated fallback alias; MaxLoadedJobs wins.
+FastForward.Preparation.MaxLoadedJobs = 128
+# Reservations never expire. Unused reservations must be cancelled manually.
 
 # Utilities are deliberately opt-in. No global Dalaran homebind, taxi unlock,
 # broad reputation grant or preparation gold is applied.
 FastForward.Preparation.Riding = 0
+# Optional v3 travel package. Mounts requires Riding; all settings are frozen per job.
+# profile: faction-valid normal routes through the target expansion, preserving known nodes.
+# level-capital: 60 Stormwind/Orgrimmar, 70 Shattrath, 80 Dalaran; homebind is preserved.
+FastForward.Preparation.Mounts = 0
+FastForward.Preparation.TaxiNodes = "none"
+FastForward.Preparation.Relocation = "none"
 
 # Optional preparation packages. They are frozen into each durable blueprint.
 # Normal / heroic / pre-raid choose increasingly strong profession-rank and
