@@ -6,6 +6,7 @@
 #include "FFPreparation.h"
 #include "AccountMgr.h"
 #include "CharacterCache.h"
+#include "CharacterAdmissionMgr.h"
 #include "Chat.h"
 #include "Config.h"
 #include "DBCStores.h"
@@ -2589,12 +2590,31 @@ std::string Describe(Request const& request, Plan const& plan)
     return report;
 }
 
+bool BeginAdmission(uint32 account, uint32 guid, std::vector<CharacterAdmissionMgr::Ticket>& tickets)
+{
+    auto& manager = CharacterAdmissionMgr::Instance();
+    if (!manager.IsActive())
+        return true;
+    if (guid)
+    {
+        auto character = manager.BeginLoad(guid, account);
+        if (!character)
+            return false;
+        tickets.push_back(std::move(character));
+    }
+    auto capacity = manager.BeginAccountChange(account);
+    if (!capacity)
+        return false;
+    tickets.push_back(std::move(capacity));
+    return true;
+}
+
 bool Submit(ChatHandler* handler, char const* args, bool reserve)
 {
     Request request;
     uint32 account = 0, guid = 0;
     uint8 race = 1;
-    if (!Resolve(handler,args ? args : "",reserve,request,account,guid,race))
+    if (!Resolve(handler, args ? args : "", reserve, request, account, guid, race))
         return true;
     if (request.RequestId.empty())
     {
@@ -2620,6 +2640,13 @@ bool Submit(ChatHandler* handler, char const* args, bool reserve)
             ReplyJob(handler,previous,request.Json);
         else
             Reply(handler,request.Json,false,"conflict","request-id already belongs to a different payload.",previous.Id);
+        return true;
+    }
+    std::vector<CharacterAdmissionMgr::Ticket> admission;
+    if (!BeginAdmission(account, guid, admission))
+    {
+        Reply(handler, request.Json, false, "busy",
+              "Target has a coordinated offline operation. No preparation queued.");
         return true;
     }
     // Validate talent availability for reservations too. Race-dependent gear is
@@ -2790,10 +2817,23 @@ public:
     }
     void OnStartup() override
     {
-        Jobs.SetConnectionInfo(sConfigMgr->GetOption<std::string>("CharacterDatabaseInfo",""),0,1);
+        CharacterAdmissionMgr::Instance().RegisterCheck(
+            "fastforward.persistence",
+            [](uint32 guid)
+            {
+                if (!DatabaseReady)
+                    return Acore::AdmissionFailure::Saving;
+                for (auto const& [id, job] : Active)
+                    if (job.Guid == guid && (job.State == "applying" || job.State == "relocating"))
+                        return Acore::AdmissionFailure::Saving;
+                return Acore::AdmissionFailure::None;
+            });
+        Jobs.SetConnectionInfo(sConfigMgr->GetOption<std::string>("CharacterDatabaseInfo", ""), 0, 1);
         if (Jobs.Open() || !Jobs.PrepareStatements())
         {
-            LOG_ERROR("module.fastforward", "Preparation database unavailable. Apply additive ff_preparation_jobs migration; legacy base SQL must not be reimported.");
+            LOG_ERROR("module.fastforward",
+                      "Preparation database unavailable. Apply additive ff_preparation_jobs migration; legacy base SQL "
+                      "must not be reimported.");
             return;
         }
         DatabaseReady = true;
@@ -2850,6 +2890,7 @@ public:
     }
     void OnShutdown() override
     {
+        CharacterAdmissionMgr::Instance().UnregisterCheck("fastforward.persistence");
         if (DatabaseReady)
             Jobs.Close();
         DatabaseReady = false;
@@ -3005,8 +3046,8 @@ bool Mutate(ChatHandler* handler, char const* args, std::string const& action)
     if (!Options(handler,args,options) || !Lookup(handler,options,job))
         return true;
 
-    auto operation = Option(options,"--operation-id");
-    auto reason = Option(options,"--reason");
+    auto operation = Option(options, "--operation-id");
+    auto reason = Option(options, "--reason");
     if (reason.empty())
         reason = action == "cancel" ? "manual_cancel" : action;
 
@@ -3044,14 +3085,22 @@ bool Mutate(ChatHandler* handler, char const* args, std::string const& action)
         ReplyJob(handler,job,options.Json);
         return true;
     }
+    std::vector<CharacterAdmissionMgr::Ticket> admission;
+    if (!BeginAdmission(job.Account, job.Guid, admission))
+    {
+        Reply(handler, options.Json, false, "busy", "Target has a coordinated offline operation. No job changed.",
+              job.Id);
+        return true;
+    }
     bool const unused = UnusedProof(job);
     bool const restore = RestoreProof(job);
-    bool const allowed = action == "cancel" ? CanCancel(job.State) || unused :
-        action == "retry" ? RetryProof(job) : restore;
+    bool const allowed = action == "cancel"  ? CanCancel(job.State) || unused
+                         : action == "retry" ? RetryProof(job)
+                                             : restore;
     if (!allowed)
     {
-        Reply(handler,options.Json,false,"invalid",
-            "Transition denied: target, state or proof of unused preparation is unsuitable.",job.Id);
+        Reply(handler, options.Json, false, "invalid",
+              "Transition denied: target, state or proof of unused preparation is unsuitable.", job.Id);
         return true;
     }
     Job next = job;
