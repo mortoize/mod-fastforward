@@ -1,0 +1,6 @@
+#!/bin/sh
+# Install with git config core.hooksPath .githooks in a standalone checkout.
+case "$2" in
+  https://github.com/mortoize/*|git@github.com:mortoize/*|ssh://git@github.com/mortoize/*) exit 0 ;;
+  *) echo "Push refused: only Mortoize-owned remotes are allowed; upstream writes are forbidden." >&2; exit 1 ;;
+esac

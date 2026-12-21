@@ -1,0 +1,12 @@
+{
+  "repository": "mortoize/mod-fastforward",
+  "title": "FastForward",
+  "version": "2026.12.21-Mortoize-RC2",
+  "base_branch": "master",
+  "upstream_repository": "archaicprose/mod-fastforward",
+  "upstream_pull_requests": "forbidden",
+  "integration": "history-preserving own-base merge",
+  "release_channel": "rc",
+  "integrated_validation": "mortoize/wotlk-deployment",
+  "native_client_acceptance": false
+}

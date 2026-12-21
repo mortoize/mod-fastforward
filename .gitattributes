@@ -103,3 +103,7 @@ TODO         text
 ## EXECUTABLES
 *.exe binary
 *.pyc binary
+
+# Versioned repository artwork is binary-safe.
+*.png binary
+*.svg text eol=lf
