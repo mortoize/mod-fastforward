@@ -10,6 +10,8 @@ meta=json.loads((root/'maintenance.json').read_text(encoding='utf-8'))
 if meta['upstream_pull_requests']!='forbidden':raise SystemExit('Upstream PR policy must forbid all PRs')
 if not re.fullmatch(r'[A-Za-z0-9._-]+',meta['version']):raise SystemExit('Invalid package version')
 text=(root/'README.md').read_text(encoding='utf-8')
+if any(m in text for m in ('\u00c2\u00b7','\u0102\u201a','\u00e2\u20ac')):
+    raise SystemExit('Malformed UTF-8 documentation')
 for link in ['CHANGELOG.md','MAINTENANCE.md','CREDITS.md','docs/README.md','https://buymeacoffee.com/mortoize']:
     if link not in text:raise SystemExit('Missing README navigation: '+link)
 if re.search(r'^## .*20[0-9]{2}[-.]',text,re.M):raise SystemExit('Release history belongs in CHANGELOG.md')
